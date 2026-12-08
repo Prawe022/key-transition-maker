@@ -67,6 +67,7 @@ IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
 AUTO_SKY_SENSITIVITY = 100
 AUTO_SKY_FEATHER = 0
 AUTO_SKY_BAND_RATIO = 0.28
+DEFAULT_VIDEO_SHORT_EDGE = 1080
 
 
 def _automatic_sky_request(
@@ -137,6 +138,15 @@ class ProcessWorker(QObject):
             self.finished.emit(alpha, mask, info)
         except Exception as exc:
             self.failed.emit(f"{exc}\n\n{traceback.format_exc(limit=2)}")
+
+
+class ClickOnlyComboBox(QComboBox):
+    """A combo box that never changes its value from the mouse wheel."""
+
+    def wheelEvent(self, event) -> None:
+        # Pass the wheel gesture back to the enclosing sidebar so it scrolls
+        # instead of accidentally changing the selected key handle.
+        event.ignore()
 
 
 class VideoWorker(QObject):
@@ -516,16 +526,6 @@ class MainWindow(QMainWindow):
         video_row_1.addWidget(self.duration_spin)
         layout.addLayout(video_row_1)
 
-        video_row_2 = QHBoxLayout()
-        resolution_label = QLabel("清晰度")
-        resolution_label.setObjectName("controlLabel")
-        self.resolution_combo = QComboBox()
-        self.resolution_combo.addItem("1080p（保持原图比例）", 1080)
-        self.resolution_combo.addItem("720p（保持原图比例）", 720)
-        video_row_2.addWidget(resolution_label)
-        video_row_2.addWidget(self.resolution_combo, 1)
-        layout.addLayout(video_row_2)
-
         handle_row = QHBoxLayout()
         handle_row.setContentsMargins(0, 0, 0, 0)
         handle_row.setSpacing(6)
@@ -538,7 +538,7 @@ class MainWindow(QMainWindow):
         self.previous_key_button.clicked.connect(
             lambda: self._browse_key_shape(-1)
         )
-        self.handle_style_combo = QComboBox()
+        self.handle_style_combo = ClickOnlyComboBox()
         for key, label, _ in KEY_TEMPLATES:
             self.handle_style_combo.addItem(label, key)
         self.handle_style_combo.setFixedWidth(150)
@@ -699,7 +699,6 @@ class MainWindow(QMainWindow):
         for widget in (
             self.strip_count_spin,
             self.duration_spin,
-            self.resolution_combo,
             self.handle_style_combo,
         ):
             widget.setEnabled(loaded)
@@ -1026,11 +1025,10 @@ class MainWindow(QMainWindow):
             path += ".mp4"
 
         source_h, source_w = self.rgb.shape[:2]
-        short_edge = int(self.resolution_combo.currentData())
         width, height = _aspect_preserving_size(
             source_w,
             source_h,
-            short_edge,
+            DEFAULT_VIDEO_SHORT_EDGE,
         )
         options = VideoOptions(
             strip_count=self.strip_count_spin.value(),

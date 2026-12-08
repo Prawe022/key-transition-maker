@@ -282,7 +282,7 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
-    KEY_TOP_MARGIN_RATIO = 0.040
+    KEY_TOP_MARGIN_RATIO = 0.075
     HANDLE_PHOTO_WIDTH_RATIO = 0.28
     HANDLE_PHOTO_HEIGHT_RATIO = 0.50
     KEY_TIP_LENGTH_RATIO = 0.020
@@ -504,9 +504,9 @@ class LockKeyVideoEngine:
     ) -> tuple[PatchAsset, np.ndarray, np.ndarray, int]:
         height, width = original.shape[:2]
         x1, _, x2, _ = roi
-        # The key has one straight upper edge. Its small top margin is based
-        # only on output-height ratio, so the same composition scales cleanly
-        # across 540p, 720p and 1080p output instead of depending on pixels.
+        # The key has one straight upper edge. Its thickness grows with the
+        # photo-proportional handle and is based only on output-height ratio,
+        # never on raw source pixels.
         key_top_margin = max(1, round(height * self.KEY_TOP_MARGIN_RATIO))
         profile_y = rest_y + depth
         upper_y = max(4, rest_y - key_top_margin)

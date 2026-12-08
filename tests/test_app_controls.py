@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from skycut.app import (
     AUTO_SKY_FEATHER,
     AUTO_SKY_SENSITIVITY,
+    DEFAULT_VIDEO_SHORT_EDGE,
     MainWindow,
     _aspect_preserving_size,
     _automatic_sky_request,
@@ -38,8 +39,8 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     assert window.key_shape_preview_label.pixmap() is not None
     assert "锁芯示意图" in window.lock_preview_label.text()
     assert window.preview_video_button.text() == "预览转场效果（不导出）"
-    assert window.resolution_combo.currentData() == 1080
-    assert "保持原图比例" in window.resolution_combo.currentText()
+    assert not hasattr(window, "resolution_combo")
+    assert DEFAULT_VIDEO_SHORT_EDGE == 1080
     assert window.video_progress_panel.parentWidget() is window.canvas.parentWidget()
     assert window.video_progress_panel.isHidden()
     with patch(
@@ -50,6 +51,18 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     start_detached.assert_called_once()
     assert start_detached.call_args.args[0] == "explorer.exe"
     assert start_detached.call_args.args[1][0] == "/select,"
+    window.close()
+    app.processEvents()
+
+
+def test_handle_style_ignores_mouse_wheel() -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.handle_style_combo.setCurrentIndex(0)
+    wheel_event = Mock()
+    window.handle_style_combo.wheelEvent(wheel_event)
+    assert window.handle_style_combo.currentIndex() == 0
+    wheel_event.ignore.assert_called_once_with()
     window.close()
     app.processEvents()
 
