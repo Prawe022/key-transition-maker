@@ -7,7 +7,7 @@ import cv2
 import imageio_ffmpeg
 import numpy as np
 
-from skycut.video_engine import LockKeyVideoEngine, VideoOptions
+from skycut.video_engine import KEY_TEMPLATES, LockKeyVideoEngine, VideoOptions
 
 
 def synthetic_city() -> tuple[np.ndarray, np.ndarray]:
@@ -316,3 +316,64 @@ def test_key_front_has_proportional_bevel_and_keeps_flat_upper_edge() -> None:
         assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
 
     assert abs(measured_extensions[1] - 2 * measured_extensions[0]) <= 3
+
+
+def test_handle_grows_with_lock_length_without_changing_key_width() -> None:
+    rgb, alpha = synthetic_city()
+    engine = LockKeyVideoEngine(
+        rgb,
+        alpha,
+        (90, 130, 480, 300),
+        VideoOptions(
+            strip_count=8,
+            duration=1.0,
+            fps=5,
+            width=640,
+            height=360,
+            handle_style="photo_4",
+        ),
+    )
+    _, _, roi_right, _ = engine.scene.roi
+    join_upper_y = round(float(engine.scene.key_upper_profile_y[-1]))
+    join_lower_y = round(float(engine.scene.key_profile_y[-1]))
+
+    short_length = round(engine.options.width * 0.25)
+    long_length = round(engine.options.width * 0.75)
+    def opaque_size(mask: np.ndarray) -> tuple[int, int]:
+        yy, xx = np.where(mask > 96)
+        return int(xx.max() - xx.min() + 1), int(yy.max() - yy.min() + 1)
+
+    assert engine._handle_scale(engine.options.width, short_length) < 1.0
+    assert engine._handle_scale(engine.options.width, long_length) > 1.0
+    for style, _, _ in KEY_TEMPLATES:
+        short_mask = engine._handle_mask(
+            (engine.options.height, engine.options.width),
+            roi_right,
+            join_upper_y,
+            join_lower_y,
+            style,
+            lock_length=short_length,
+        )
+        long_mask = engine._handle_mask(
+            (engine.options.height, engine.options.width),
+            roi_right,
+            join_upper_y,
+            join_lower_y,
+            style,
+            lock_length=long_length,
+        )
+        short_width, short_height = opaque_size(short_mask)
+        long_width, long_height = opaque_size(long_mask)
+        assert long_width > short_width
+        assert long_height > short_height
+
+    # Handle scaling is isolated from the skyline-derived shaft geometry.
+    assert engine.scene.key_top_margin == round(
+        engine.options.height * engine.KEY_TOP_MARGIN_RATIO
+    )
+    assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
+    x1, _, x2, _ = engine.scene.roi
+    assert np.array_equal(
+        engine.scene.key_profile_y,
+        engine.scene.skyline[x1:x2],
+    )

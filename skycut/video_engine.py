@@ -286,6 +286,10 @@ class LockKeyVideoEngine:
     HANDLE_HEIGHT_RATIO = 2.18
     HANDLE_MAX_HEIGHT_RATIO = 0.47
     HANDLE_WIDTH_RATIO = 0.245
+    HANDLE_REFERENCE_LOCK_RATIO = 0.50
+    HANDLE_LOCK_LENGTH_GAIN = 0.60
+    HANDLE_MIN_LOCK_SCALE = 0.82
+    HANDLE_MAX_LOCK_SCALE = 1.20
     KEY_TIP_LENGTH_RATIO = 0.020
     KEY_TIP_UPPER_DROP_RATIO = 0.28
     KEY_TIP_LOWER_DROP_RATIO = 0.62
@@ -380,6 +384,21 @@ class LockKeyVideoEngine:
         )
         return np.ascontiguousarray(depth, dtype=np.float32)
 
+    @classmethod
+    def _handle_scale(cls, width: int, lock_length: int | None) -> float:
+        if lock_length is None:
+            return 1.0
+        lock_ratio = float(np.clip(lock_length / max(1, width), 0.0, 1.0))
+        return float(
+            np.clip(
+                1.0
+                + (lock_ratio - cls.HANDLE_REFERENCE_LOCK_RATIO)
+                * cls.HANDLE_LOCK_LENGTH_GAIN,
+                cls.HANDLE_MIN_LOCK_SCALE,
+                cls.HANDLE_MAX_LOCK_SCALE,
+            )
+        )
+
     def _handle_mask(
         self,
         shape: tuple[int, int],
@@ -387,25 +406,39 @@ class LockKeyVideoEngine:
         join_upper_y: int,
         join_lower_y: int,
         style: str,
+        lock_length: int | None = None,
     ) -> np.ndarray:
         height, width = shape
         margin = max(10, round(width * 0.018))
         overlap = max(12, round(width * 0.012))
         head_start = max(0, x2 - overlap)
-        available = width - margin - head_start
-        preferred = max(190, round(width * self.HANDLE_WIDTH_RATIO))
-        head_width = int(np.clip(preferred, 150, max(150, available)))
+        handle_scale = self._handle_scale(width, lock_length)
+        preferred = round(
+            width * self.HANDLE_WIDTH_RATIO * handle_scale
+        )
+        min_head_width = max(48, round(width * 0.12))
+        max_head_width = max(min_head_width, round(width * 0.38))
+        head_width = int(
+            np.clip(preferred, min_head_width, max_head_width)
+        )
         join_upper_y = int(np.clip(join_upper_y, 4, height - 12))
         join_lower_y = int(
             np.clip(join_lower_y, join_upper_y + 8, height - 4)
         )
         center_y = round((join_upper_y + join_lower_y) * 0.5)
         blade_height = max(1, join_lower_y - join_upper_y)
-        target_height = int(
+        base_target_height = int(
             np.clip(
                 round(blade_height * self.HANDLE_HEIGHT_RATIO),
                 round(height * 0.20),
                 round(height * self.HANDLE_MAX_HEIGHT_RATIO),
+            )
+        )
+        target_height = int(
+            np.clip(
+                round(base_target_height * handle_scale),
+                round(height * 0.16),
+                round(height * 0.56),
             )
         )
         _, template = _template_images(style)
@@ -561,6 +594,7 @@ class LockKeyVideoEngine:
             round(float(upper_profile_y[-1])),
             round(float(profile_y[-1])),
             self.options.handle_style,
+            lock_length=x2 - x1,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
         key_alpha = cv2.GaussianBlur(key_alpha, (0, 0), sigmaX=0.45)
