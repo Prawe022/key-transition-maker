@@ -212,6 +212,7 @@ class PreparedScene:
     original: np.ndarray
     keep_alpha: np.ndarray
     roi: tuple[int, int, int, int]
+    lock_width_ratio: float
     key: PatchAsset
     rail: PatchAsset
     pins: list[PinAsset]
@@ -282,9 +283,20 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
-    KEY_TOP_MARGIN_RATIO = 0.075
-    HANDLE_PHOTO_WIDTH_RATIO = 0.28
-    HANDLE_PHOTO_HEIGHT_RATIO = 0.50
+    # Geometry is driven by the user's requested normalized lock length:
+    #
+    #     selected lock width / original photo width
+    #
+    # This keeps low- and high-resolution photos equivalent while making a
+    # long selected lock use a larger handle and thicker shaft than a short
+    # selected lock.
+    HANDLE_WIDTH_PER_LOCK_RATIO = 0.55
+    HANDLE_MIN_WIDTH_RATIO = 0.10
+    HANDLE_MAX_WIDTH_RATIO = 0.40
+    HANDLE_MAX_HEIGHT_RATIO = 0.72
+    KEY_MARGIN_PER_LOCK_RATIO = 0.18
+    KEY_MARGIN_MIN_RATIO = 0.035
+    KEY_MARGIN_MAX_RATIO = 0.12
     KEY_TIP_LENGTH_RATIO = 0.020
     KEY_TIP_UPPER_DROP_RATIO = 0.28
     KEY_TIP_LOWER_DROP_RATIO = 0.62
@@ -303,6 +315,14 @@ class LockKeyVideoEngine:
         self.rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         self.keep_alpha = np.ascontiguousarray(keep_alpha, dtype=np.uint8)
         self.selection = building_selection
+        selected_x1, _, selected_x2, _ = building_selection
+        self.lock_width_ratio = float(
+            np.clip(
+                abs(selected_x2 - selected_x1) / max(1, self.rgb.shape[1]),
+                0.01,
+                1.0,
+            )
+        )
         self.options = options
         self.scene = self._prepare_scene()
         self.pin_positions, self.pin_trigger_frames = self._simulate_pin_physics()
@@ -381,9 +401,30 @@ class LockKeyVideoEngine:
 
     @classmethod
     def _handle_scale(cls, width: int, lock_length: int | None) -> float:
-        """Compatibility helper: handle size no longer depends on lock length."""
-        del width, lock_length
-        return 1.0
+        """Return the selected lock width divided by the complete photo width."""
+        if lock_length is None:
+            return 0.5
+        return float(np.clip(lock_length / max(1, width), 0.01, 1.0))
+
+    @classmethod
+    def _handle_width_ratio(cls, lock_width_ratio: float) -> float:
+        return float(
+            np.clip(
+                lock_width_ratio * cls.HANDLE_WIDTH_PER_LOCK_RATIO,
+                cls.HANDLE_MIN_WIDTH_RATIO,
+                cls.HANDLE_MAX_WIDTH_RATIO,
+            )
+        )
+
+    @classmethod
+    def _key_margin_ratio(cls, lock_width_ratio: float) -> float:
+        return float(
+            np.clip(
+                lock_width_ratio * cls.KEY_MARGIN_PER_LOCK_RATIO,
+                cls.KEY_MARGIN_MIN_RATIO,
+                cls.KEY_MARGIN_MAX_RATIO,
+            )
+        )
 
     def _handle_mask(
         self,
@@ -393,32 +434,33 @@ class LockKeyVideoEngine:
         join_lower_y: int,
         style: str,
         lock_length: int | None = None,
+        lock_width_ratio: float | None = None,
     ) -> np.ndarray:
         height, width = shape
-        margin = max(10, round(width * 0.018))
-        overlap = max(12, round(width * 0.012))
-        head_start = max(0, x2 - overlap)
-        # Size the handle from the complete photo/output canvas, not from raw
-        # lock pixels, selected lock length, or the local tooth height at the
-        # join.  This keeps the same visual proportion for low- and
-        # high-resolution photos.
-        preferred = round(width * self.HANDLE_PHOTO_WIDTH_RATIO)
-        min_head_width = max(48, round(width * 0.12))
-        max_head_width = max(min_head_width, round(width * 0.38))
-        head_width = int(
-            np.clip(preferred, min_head_width, max_head_width)
+        margin = max(4, round(width * 0.018))
+        overlap = max(4, round(width * 0.012))
+        if lock_width_ratio is None:
+            if lock_length is None:
+                lock_width_ratio = self.lock_width_ratio
+            else:
+                lock_width_ratio = self._handle_scale(width, lock_length)
+        lock_width_ratio = float(np.clip(lock_width_ratio, 0.01, 1.0))
+        head_width = max(
+            24,
+            round(width * self._handle_width_ratio(lock_width_ratio)),
         )
         join_upper_y = int(np.clip(join_upper_y, 4, height - 12))
         join_lower_y = int(
             np.clip(join_lower_y, join_upper_y + 8, height - 4)
         )
         center_y = round((join_upper_y + join_lower_y) * 0.5)
-        target_height = max(
-            48,
-            round(height * self.HANDLE_PHOTO_HEIGHT_RATIO),
-        )
         _, template = _template_images(style)
-        scale = min(head_width / template.shape[1], target_height / template.shape[0])
+        scale = head_width / max(1, template.shape[1])
+        if template.shape[0] * scale > height * self.HANDLE_MAX_HEIGHT_RATIO:
+            scale = (height * self.HANDLE_MAX_HEIGHT_RATIO) / max(
+                1,
+                template.shape[0],
+            )
         resized = cv2.resize(
             template,
             (
@@ -427,7 +469,44 @@ class LockKeyVideoEngine:
             ),
             interpolation=cv2.INTER_AREA,
         )
-        paste_x = min(width - margin - resized.shape[1], head_start)
+
+        # The supplied key photos contain a short piece of their original
+        # shaft.  Reusing that piece caused a square step where the generated
+        # skyline shaft met the handle.  Find the point where the actual broad
+        # handle begins, discard the old shaft, then build our own smooth neck.
+        opaque = resized > 96
+        spans = np.zeros(resized.shape[1], dtype=np.float32)
+        for column in range(resized.shape[1]):
+            rows = np.flatnonzero(opaque[:, column])
+            if rows.size >= 2:
+                spans[column] = float(rows[-1] - rows[0] + 1)
+        valid_spans = spans[spans > 0]
+        broad_span = (
+            float(np.percentile(valid_spans, 90))
+            if valid_spans.size
+            else float(resized.shape[0])
+        )
+        broad_columns = np.flatnonzero(spans >= broad_span * 0.55)
+        natural_head_column = (
+            int(broad_columns[0])
+            if broad_columns.size
+            else round(resized.shape[1] * 0.16)
+        )
+        head_column = int(
+            np.clip(
+                natural_head_column,
+                round(resized.shape[1] * 0.05),
+                max(1, round(resized.shape[1] * 0.40)),
+            )
+        )
+
+        transition_length = max(
+            overlap * 2,
+            round(resized.shape[1] * 0.20),
+        )
+        desired_head_x = x2 + transition_length
+        paste_x = desired_head_x - head_column
+        paste_x = min(paste_x, width - margin - resized.shape[1])
         paste_x = max(0, paste_x)
         paste_y = int(
             np.clip(
@@ -437,62 +516,99 @@ class LockKeyVideoEngine:
             )
         )
         mask = np.zeros(shape, dtype=np.uint8)
+        head_only = resized.copy()
+        head_only[:, :head_column] = 0
         target = mask[
             paste_y : paste_y + resized.shape[0],
             paste_x : paste_x + resized.shape[1],
         ]
-        np.maximum(target, resized, out=target)
+        np.maximum(target, head_only, out=target)
 
-        band_x1 = min(
-            resized.shape[1] - 1,
-            max(0, round(resized.shape[1] * 0.06)),
-        )
+        band_x1 = min(resized.shape[1] - 1, head_column)
         band_x2 = min(
             resized.shape[1],
-            max(band_x1 + 2, round(resized.shape[1] * 0.20)),
+            max(
+                band_x1 + 2,
+                head_column + round(resized.shape[1] * 0.04),
+            ),
         )
-        left_band = resized[:, band_x1:band_x2]
+        left_band = head_only[:, band_x1:band_x2]
         left_rows = np.flatnonzero(np.any(left_band > 96, axis=1))
         if left_rows.size:
             neck_top = paste_y + int(np.percentile(left_rows, 10))
             neck_bottom = paste_y + int(np.percentile(left_rows, 90))
         else:
             neck_top, neck_bottom = join_upper_y, join_lower_y
-        shaft_x = max(0, x2 - overlap * 2)
-        blend_x = min(
-            width - 1,
-            paste_x + max(18, round(resized.shape[1] * 0.18)),
+        actual_head_x = paste_x + head_column
+        shaft_x = max(
+            0,
+            min(x2 - overlap, actual_head_x - transition_length),
         )
-        connector = np.array(
-            [
-                [shaft_x, join_upper_y],
-                [blend_x, neck_top],
-                [blend_x, neck_bottom],
-                [shaft_x, join_lower_y],
-            ],
-            dtype=np.int32,
+        blend_x = int(
+            np.clip(
+                actual_head_x + 2,
+                shaft_x + 2,
+                width - 1,
+            )
         )
-        cv2.fillPoly(mask, [connector], 255)
+        connector_x = np.arange(shaft_x, blend_x + 1, dtype=np.int32)
+        progress = (
+            (connector_x.astype(np.float32) - float(shaft_x))
+            / max(1.0, float(blend_x - shaft_x))
+        )
+        smooth = progress * progress * (3.0 - 2.0 * progress)
+        connector_top = np.round(
+            join_upper_y * (1.0 - smooth) + neck_top * smooth
+        ).astype(np.int32)
+        connector_bottom = np.round(
+            join_lower_y * (1.0 - smooth) + neck_bottom * smooth
+        ).astype(np.int32)
+        connector = np.vstack(
+            (
+                np.column_stack((connector_x, connector_top)),
+                np.column_stack((connector_x[::-1], connector_bottom[::-1])),
+            )
+        )
+        cv2.fillPoly(mask, [connector], 255, lineType=cv2.LINE_AA)
+        # Keep the middle of the neck solid even when a large handle has to
+        # overlap the selected ROI to stay inside the photo.  The band remains
+        # inside the smooth outer envelope and therefore cannot reintroduce a
+        # square top/bottom step.
         shaft_center_y = round((join_upper_y + join_lower_y) * 0.5)
         neck_center_y = round((neck_top + neck_bottom) * 0.5)
-        connector_thickness = max(
-            10,
+        solid_end_x = min(width - 1, max(blend_x, x2 + overlap))
+        solid_thickness = max(
+            4,
             round(
                 min(
                     join_lower_y - join_upper_y,
-                    max(10, neck_bottom - neck_top),
+                    max(4, neck_bottom - neck_top),
                 )
-                * 0.70
+                * 0.52
             ),
         )
         cv2.line(
             mask,
             (shaft_x, shaft_center_y),
-            (blend_x, neck_center_y),
+            (solid_end_x, neck_center_y),
             255,
-            connector_thickness,
+            solid_thickness,
             cv2.LINE_AA,
         )
+        # The solid neck may overlap the head when the selection reaches far
+        # to the right. Restore the template's interior holes once we are well
+        # inside the broad head, while leaving the synthesized neck untouched.
+        restore_from = min(
+            resized.shape[1],
+            head_column + round(resized.shape[1] * 0.18),
+        )
+        if restore_from < resized.shape[1]:
+            mask_region = mask[
+                paste_y : paste_y + resized.shape[0],
+                paste_x + restore_from : paste_x + resized.shape[1],
+            ]
+            template_region = head_only[:, restore_from:]
+            mask_region[template_region < 96] = 0
         return mask
 
     def _make_key(
@@ -504,10 +620,15 @@ class LockKeyVideoEngine:
     ) -> tuple[PatchAsset, np.ndarray, np.ndarray, int]:
         height, width = original.shape[:2]
         x1, _, x2, _ = roi
-        # The key has one straight upper edge. Its thickness grows with the
-        # photo-proportional handle and is based only on output-height ratio,
-        # never on raw source pixels.
-        key_top_margin = max(1, round(height * self.KEY_TOP_MARGIN_RATIO))
+        # Both shaft thickness and handle size use the same normalized lock
+        # length, so two photos with different pixel resolutions but the same
+        # framing produce the same geometry.
+        key_top_margin = max(
+            1,
+            round(
+                height * self._key_margin_ratio(self.lock_width_ratio)
+            ),
+        )
         profile_y = rest_y + depth
         upper_y = max(4, rest_y - key_top_margin)
         upper_profile_y = np.full(
@@ -570,6 +691,7 @@ class LockKeyVideoEngine:
             round(float(upper_profile_y[-1])),
             round(float(profile_y[-1])),
             self.options.handle_style,
+            lock_width_ratio=self.lock_width_ratio,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
         key_alpha = cv2.GaussianBlur(key_alpha, (0, 0), sigmaX=0.45)
@@ -697,6 +819,7 @@ class LockKeyVideoEngine:
             original=original,
             keep_alpha=keep_alpha,
             roi=roi,
+            lock_width_ratio=self.lock_width_ratio,
             key=key,
             rail=rail,
             pins=pins,

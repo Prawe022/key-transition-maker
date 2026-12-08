@@ -71,7 +71,8 @@ def test_storyboard_has_all_animation_stages() -> None:
         == engine.scene.key_top_margin
     )
     assert engine.scene.key_top_margin == round(
-        engine.options.height * engine.KEY_TOP_MARGIN_RATIO
+        engine.options.height
+        * engine._key_margin_ratio(engine.scene.lock_width_ratio)
     )
     rail_bottom = engine.scene.rail.y + engine.scene.rail.image.shape[0]
     assert engine.scene.pin_rest_y - rail_bottom == engine.scene.rail_clearance
@@ -318,73 +319,116 @@ def test_key_front_has_proportional_bevel_and_keeps_flat_upper_edge() -> None:
     assert abs(measured_extensions[1] - 2 * measured_extensions[0]) <= 3
 
 
-def test_handle_uses_photo_ratio_without_changing_key_width() -> None:
+def test_handle_and_key_width_follow_selected_lock_to_photo_width_ratio() -> None:
     rgb, alpha = synthetic_city()
-    engine = LockKeyVideoEngine(
-        rgb,
-        alpha,
+    selections = (
+        (90, 130, 250, 300),
         (90, 130, 480, 300),
-        VideoOptions(
-            strip_count=8,
-            duration=1.0,
-            fps=5,
-            width=640,
-            height=360,
-            handle_style="photo_4",
-        ),
     )
-    _, _, roi_right, _ = engine.scene.roi
-    join_upper_y = round(float(engine.scene.key_upper_profile_y[-1]))
-    join_lower_y = round(float(engine.scene.key_profile_y[-1]))
+    engines = [
+        LockKeyVideoEngine(
+            rgb,
+            alpha,
+            selection,
+            VideoOptions(
+                strip_count=8,
+                duration=1.0,
+                fps=5,
+                width=640,
+                height=360,
+                handle_style="photo_4",
+            ),
+        )
+        for selection in selections
+    ]
+    short_engine, long_engine = engines
 
-    short_length = round(engine.options.width * 0.25)
-    long_length = round(engine.options.width * 0.75)
     def opaque_size(mask: np.ndarray) -> tuple[int, int]:
         yy, xx = np.where(mask > 96)
         return int(xx.max() - xx.min() + 1), int(yy.max() - yy.min() + 1)
 
-    assert engine._handle_scale(engine.options.width, short_length) == 1.0
-    assert engine._handle_scale(engine.options.width, long_length) == 1.0
+    assert short_engine.scene.lock_width_ratio == (250 - 90) / rgb.shape[1]
+    assert long_engine.scene.lock_width_ratio == (480 - 90) / rgb.shape[1]
+    assert (
+        short_engine.scene.key_top_margin
+        == round(
+            short_engine.options.height
+            * short_engine._key_margin_ratio(
+                short_engine.scene.lock_width_ratio
+            )
+        )
+    )
+    assert (
+        long_engine.scene.key_top_margin
+        == round(
+            long_engine.options.height
+            * long_engine._key_margin_ratio(
+                long_engine.scene.lock_width_ratio
+            )
+        )
+    )
+    assert (
+        long_engine.scene.key_top_margin
+        > short_engine.scene.key_top_margin * 1.8
+    )
+
     for style, _, _ in KEY_TEMPLATES:
-        short_mask = engine._handle_mask(
-            (engine.options.height, engine.options.width),
-            roi_right,
-            join_upper_y,
-            join_lower_y,
+        short_mask = short_engine._handle_mask(
+            (short_engine.options.height, short_engine.options.width),
+            short_engine.scene.roi[2],
+            round(float(short_engine.scene.key_upper_profile_y[-1])),
+            round(float(short_engine.scene.key_profile_y[-1])),
             style,
-            lock_length=short_length,
+            lock_width_ratio=short_engine.scene.lock_width_ratio,
         )
-        long_mask = engine._handle_mask(
-            (engine.options.height, engine.options.width),
-            roi_right,
-            join_upper_y,
-            join_lower_y,
+        long_mask = long_engine._handle_mask(
+            (long_engine.options.height, long_engine.options.width),
+            long_engine.scene.roi[2],
+            round(float(long_engine.scene.key_upper_profile_y[-1])),
+            round(float(long_engine.scene.key_profile_y[-1])),
             style,
-            lock_length=long_length,
+            lock_width_ratio=long_engine.scene.lock_width_ratio,
         )
-        assert np.array_equal(short_mask, long_mask)
+        short_width, short_height = opaque_size(short_mask)
+        long_width, long_height = opaque_size(long_mask)
+        assert long_width > short_width * 1.45
+        assert long_height > short_height * 1.45
 
-    # Handle scaling is isolated from the skyline-derived shaft geometry.
-    assert engine.scene.key_top_margin == round(
-        engine.options.height * engine.KEY_TOP_MARGIN_RATIO
-    )
-    assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
-    x1, _, x2, _ = engine.scene.roi
+        # The generated neck must change gradually around the blade/handle
+        # junction instead of exposing the square step from the source photo.
+        join_x = long_engine.scene.roi[2]
+        band = long_mask[
+            :,
+            join_x - round(long_engine.options.width * 0.05)
+            : join_x + round(long_engine.options.width * 0.05),
+        ]
+        tops: list[int] = []
+        for column in range(band.shape[1]):
+            yy = np.flatnonzero(band[:, column] > 96)
+            if yy.size:
+                tops.append(int(yy[0]))
+        assert len(tops) >= 10
+        assert np.max(np.abs(np.diff(tops))) <= 7
+
+    assert float(np.ptp(long_engine.scene.key_upper_profile_y)) == 0.0
+    x1, _, x2, _ = long_engine.scene.roi
     assert np.array_equal(
-        engine.scene.key_profile_y,
-        engine.scene.skyline[x1:x2],
+        long_engine.scene.key_profile_y,
+        long_engine.scene.skyline[x1:x2],
     )
 
+    # Pixel resolution alone must not change proportions when the selection
+    # occupies the same percentage of the photo.
     masks: list[np.ndarray] = []
     for width, height in ((320, 180), (640, 360)):
         masks.append(
-            engine._handle_mask(
+            long_engine._handle_mask(
                 (height, width),
                 round(width * 0.72),
                 round(height * 0.34),
                 round(height * 0.48),
                 "photo_4",
-                lock_length=round(width * 0.30),
+                lock_width_ratio=0.30,
             )
         )
     small_width, small_height = opaque_size(masks[0])
