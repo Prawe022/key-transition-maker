@@ -454,6 +454,24 @@ class LockKeyVideoEngine:
             dtype=np.int32,
         )
         cv2.fillPoly(mask, [connector], 255)
+
+        # Build a solid overlap bridge between the image-derived teeth and the
+        # supplied handle silhouette. Some reference outlines have deep notches
+        # at the cropped neck; without this bridge those notches can leave a
+        # visible black seam even when the two masks technically touch.
+        bridge_x1 = max(0, x2 - overlap * 2)
+        bridge_x2 = min(
+            width - 1,
+            paste_x + max(16, round(resized.shape[1] * 0.16)),
+        )
+        if bridge_x2 >= bridge_x1:
+            cv2.rectangle(
+                mask,
+                (bridge_x1, upper_y),
+                (bridge_x2, lower_y),
+                255,
+                thickness=-1,
+            )
         return mask
 
     def _make_key(

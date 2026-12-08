@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, QProcess, QThread, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -143,13 +143,14 @@ class MainWindow(QMainWindow):
         self.canvas = ImageCanvas()
         self.canvas.selection_changed.connect(self._selection_changed)
         sidebar = self._build_sidebar()
+        preview_area = self._build_preview_area()
 
         root = QWidget()
         layout = QHBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(sidebar)
-        layout.addWidget(self.canvas, 1)
+        layout.addWidget(preview_area, 1)
         self.setCentralWidget(root)
 
         status = QStatusBar()
@@ -159,6 +160,37 @@ class MainWindow(QMainWindow):
         self._setup_actions()
         self._set_loaded_state(False)
         self._apply_style()
+
+    def _build_preview_area(self) -> QWidget:
+        preview_area = QWidget()
+        preview_layout = QVBoxLayout(preview_area)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(0)
+        preview_layout.addWidget(self.canvas, 1)
+
+        self.video_progress_panel = QFrame()
+        self.video_progress_panel.setObjectName("videoProgressPanel")
+        self.video_progress_panel.setFixedHeight(58)
+        progress_layout = QHBoxLayout(self.video_progress_panel)
+        progress_layout.setContentsMargins(22, 10, 22, 10)
+        progress_layout.setSpacing(14)
+
+        self.video_progress_label = QLabel("正在保存视频 · 0%")
+        self.video_progress_label.setObjectName("videoProgressLabel")
+        self.video_progress_label.setFixedWidth(150)
+        progress_layout.addWidget(self.video_progress_label)
+
+        self.video_progress = QProgressBar()
+        self.video_progress.setObjectName("videoProgressBar")
+        self.video_progress.setRange(0, 100)
+        self.video_progress.setValue(0)
+        self.video_progress.setFormat("%p%")
+        self.video_progress.setTextVisible(True)
+        self.video_progress.setFixedHeight(18)
+        progress_layout.addWidget(self.video_progress, 1)
+        self.video_progress_panel.hide()
+        preview_layout.addWidget(self.video_progress_panel)
+        return preview_area
 
     @staticmethod
     def _letter_icon(letter: str, color: str) -> QIcon:
@@ -181,6 +213,19 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(copy_value)
         QDesktopServices.openUrl(QUrl(url))
         self.statusBar().showMessage(f"已复制：{copy_value} · 正在打开 {label}")
+
+    @staticmethod
+    def _open_output_location(path: str) -> None:
+        output = Path(path).resolve()
+        if sys.platform == "win32":
+            result = QProcess.startDetached(
+                "explorer.exe",
+                ["/select,", os.path.normpath(str(output))],
+            )
+            started = result[0] if isinstance(result, tuple) else bool(result)
+            if started:
+                return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(output.parent)))
 
     @staticmethod
     def _rgb_pixmap(rgb: np.ndarray) -> QPixmap:
@@ -523,6 +568,8 @@ class MainWindow(QMainWindow):
             QLabel#credit { color: #c4b5fd; background: #1e1b4b; border: 1px solid #4338ca; border-radius: 7px; padding: 8px; }
             QLabel#lockPreview { color: #64748b; background: #05080e; border: 1px dashed #334155; border-radius: 8px; }
             QLabel#keyShapePreview { background: #f1f5f9; border: 1px solid #475569; border-radius: 8px; }
+            QFrame#videoProgressPanel { background: #111827; border-top: 1px solid #334155; }
+            QLabel#videoProgressLabel { color: #e0f2fe; font-weight: 650; }
             QPushButton { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; color: #e2e8f0; }
             QPushButton:hover { background: #27364c; border-color: #475569; }
             QPushButton:pressed { background: #172033; }
@@ -547,6 +594,8 @@ class MainWindow(QMainWindow):
             QSlider::handle:horizontal { background: #f0f9ff; border: 2px solid #0ea5e9; width: 15px; margin: -6px 0; border-radius: 8px; }
             QProgressBar { border: none; background: #1e293b; }
             QProgressBar::chunk { background: #38bdf8; }
+            QProgressBar#videoProgressBar { border: 1px solid #334155; border-radius: 8px; background: #0b1220; color: #f8fafc; text-align: center; font-weight: 650; }
+            QProgressBar#videoProgressBar::chunk { background: #7c3aed; border-radius: 7px; }
             QStatusBar { background: #0b1220; color: #94a3b8; border-top: 1px solid #243044; }
             """
         )
@@ -878,28 +927,33 @@ class MainWindow(QMainWindow):
         self.select_building_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
         self.export_button.setEnabled(False)
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(False)
-        self.progress.show()
+        self.video_progress.setRange(0, 100)
+        self.video_progress.setValue(0)
+        self.video_progress_label.setText("正在保存视频 · 0%")
+        self.video_progress_panel.show()
         self.statusBar().showMessage("正在生成视频 0% · 1080p 通常需要十几秒")
         self._video_thread.start()
 
     @Slot(int)
     def _video_progress(self, value: int) -> None:
-        self.progress.setValue(value)
+        self.video_progress.setValue(value)
         if value >= 90:
+            self.video_progress_label.setText(f"正在合成音效 · {value}%")
             self.statusBar().showMessage(f"正在合成三段音效 {value}%")
         else:
+            self.video_progress_label.setText(f"正在保存视频 · {value}%")
             self.statusBar().showMessage(f"正在生成视频 {value}%")
 
     @Slot(str)
     def _video_finished(self, path: str) -> None:
         self.statusBar().showMessage(f"视频已生成：{path}")
+        self.video_progress.setValue(100)
+        self.video_progress_label.setText("视频保存完成 · 100%")
+        self._open_output_location(path)
         QMessageBox.information(
             self,
             "视频生成完成",
-            f"钥匙转场视频已保存到：\n{path}",
+            f"钥匙转场视频已保存到：\n{path}\n\n已自动打开保存位置。",
         )
 
     @Slot(str)
@@ -915,8 +969,10 @@ class MainWindow(QMainWindow):
             self._video_thread.deleteLater()
         self._video_worker = None
         self._video_thread = None
-        self.progress.hide()
-        self.progress.setRange(0, 0)
+        self.video_progress_panel.hide()
+        self.video_progress.setRange(0, 100)
+        self.video_progress.setValue(0)
+        self.video_progress_label.setText("正在保存视频 · 0%")
         loaded = self.rgb is not None
         has_result = self.result_alpha is not None
         self.process_button.setEnabled(loaded)

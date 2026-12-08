@@ -172,4 +172,25 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
         yy = np.flatnonzero(np.any(handle > 96, axis=1))
         blade_height = engine.scene.pin_rest_y + round(max_depth) - upper_y
         assert yy[-1] - yy[0] >= blade_height * 1.55
+
+        join_x = roi_right - engine.scene.key.x
+        join_y = (
+            round(
+                (
+                    upper_y
+                    + engine.scene.pin_rest_y
+                    + round(max_depth)
+                )
+                * 0.5
+            )
+            - engine.scene.key.y
+        )
+        overlap = max(12, round(engine.options.width * 0.012))
+        neck = key[
+            join_y - 2 : join_y + 3,
+            join_x - overlap : join_x + overlap,
+            3,
+        ]
+        assert neck.size
+        assert np.all(neck > 200)
     assert len(set(alpha_sums)) == 4
