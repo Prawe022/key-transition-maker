@@ -64,17 +64,20 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert np.mean(frames[0]) < np.mean(rgb)
     assert np.array_equal(frames[-1], rgb)
     assert not np.array_equal(frames[3], frames[4])
-    assert 0.30 * 360 < engine.scene.key.image.shape[0] < 0.50 * 360
-    assert np.max(
-        np.abs(
-            engine.scene.key_profile_y
-            - engine.scene.key_upper_profile_y
-            - engine.scene.blade_thickness
-        )
-    ) < 0.01
-    assert engine.scene.blade_thickness < 0.10 * engine.options.height
+    assert 0.20 * 360 < engine.scene.key.image.shape[0] < 0.40 * 360
+    assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
+    assert (
+        engine.scene.pin_rest_y - engine.scene.key_upper_profile_y[0]
+        == engine.scene.key_top_margin
+    )
+    assert engine.scene.key_top_margin == round(
+        engine.options.height * engine.KEY_TOP_MARGIN_RATIO
+    )
     rail_bottom = engine.scene.rail.y + engine.scene.rail.image.shape[0]
-    assert engine.scene.pin_rest_y - rail_bottom == engine.scene.blade_thickness
+    assert engine.scene.pin_rest_y - rail_bottom == engine.scene.rail_clearance
+    assert engine.scene.rail_clearance == round(
+        engine.options.height * engine.RAIL_CLEARANCE_RATIO
+    )
     assert all(frame >= 0 for frame in engine.pin_trigger_frames)
     assert engine.pin_trigger_frames == sorted(
         engine.pin_trigger_frames, reverse=True
@@ -229,3 +232,28 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
         assert neck.size
         assert np.all(neck > 200)
     assert len(set(alpha_sums)) == 4
+
+
+def test_key_top_and_rail_spacing_scale_with_output_resolution() -> None:
+    rgb, alpha = synthetic_city()
+    engines = [
+        LockKeyVideoEngine(
+            rgb,
+            alpha,
+            (90, 130, 480, 300),
+            VideoOptions(
+                strip_count=8,
+                duration=1.0,
+                fps=5,
+                width=width,
+                height=height,
+                handle_style="photo_1",
+            ),
+        )
+        for width, height in ((320, 180), (640, 360))
+    ]
+    small, large = engines
+    assert abs(large.scene.key_top_margin - 2 * small.scene.key_top_margin) <= 1
+    assert abs(large.scene.rail_clearance - 2 * small.scene.rail_clearance) <= 1
+    assert float(np.ptp(small.scene.key_upper_profile_y)) == 0.0
+    assert float(np.ptp(large.scene.key_upper_profile_y)) == 0.0

@@ -218,7 +218,8 @@ class PreparedScene:
     skyline: np.ndarray
     key_profile_y: np.ndarray
     key_upper_profile_y: np.ndarray
-    blade_thickness: int
+    key_top_margin: int
+    rail_clearance: int
     pin_rest_y: int
     key_entry_dx: int
     element_bbox: tuple[int, int, int, int]
@@ -281,8 +282,9 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
-    BLADE_THICKNESS_RATIO = 0.082
-    HANDLE_HEIGHT_RATIO = 3.20
+    KEY_TOP_MARGIN_RATIO = 0.018
+    RAIL_CLEARANCE_RATIO = 0.075
+    HANDLE_HEIGHT_RATIO = 2.05
     HANDLE_MAX_HEIGHT_RATIO = 0.44
     HANDLE_WIDTH_RATIO = 0.23
 
@@ -400,7 +402,7 @@ class LockKeyVideoEngine:
         target_height = int(
             np.clip(
                 round(blade_height * self.HANDLE_HEIGHT_RATIO),
-                110,
+                round(height * 0.20),
                 round(height * self.HANDLE_MAX_HEIGHT_RATIO),
             )
         )
@@ -491,14 +493,16 @@ class LockKeyVideoEngine:
     ) -> tuple[PatchAsset, np.ndarray, np.ndarray, int]:
         height, width = original.shape[:2]
         x1, _, x2, _ = roi
-        blade_thickness = max(
-            18,
-            round(height * self.BLADE_THICKNESS_RATIO),
-        )
+        # The key has one straight upper edge. Its small top margin is based
+        # only on output-height ratio, so the same composition scales cleanly
+        # across 540p, 720p and 1080p output instead of depending on pixels.
+        key_top_margin = max(1, round(height * self.KEY_TOP_MARGIN_RATIO))
         profile_y = rest_y + depth
-        upper_profile_y = np.maximum(
-            4.0,
-            profile_y - float(blade_thickness),
+        upper_y = max(4, rest_y - key_top_margin)
+        upper_profile_y = np.full(
+            profile_y.shape,
+            float(upper_y),
+            dtype=np.float32,
         )
 
         shaft_mask = np.zeros((height, width), dtype=np.uint8)
@@ -537,7 +541,7 @@ class LockKeyVideoEngine:
             PatchAsset(image=image, x=bx, y=by),
             profile_y.astype(np.float32),
             upper_profile_y.astype(np.float32),
-            blade_thickness,
+            key_top_margin,
         )
 
     def _make_rail(
@@ -621,14 +625,20 @@ class LockKeyVideoEngine:
             key,
             key_profile_y,
             key_upper_profile_y,
-            blade_thickness,
+            key_top_margin,
         ) = self._make_key(
             original,
             depth,
             roi,
             pin_rest_y,
         )
-        rail_bottom_y = max(4, pin_rest_y - blade_thickness)
+        # Rail spacing is intentionally independent from key thickness. The
+        # rail can sit visibly higher while the key itself stays slim.
+        rail_clearance = max(
+            1,
+            round(self.options.height * self.RAIL_CLEARANCE_RATIO),
+        )
+        rail_bottom_y = max(4, pin_rest_y - rail_clearance)
         rail = self._make_rail(original, roi, rail_bottom_y)
         entry_dx = self.options.width - key.x + round(self.options.width * 0.025)
         element_bbox = (
@@ -652,7 +662,8 @@ class LockKeyVideoEngine:
             skyline=skyline,
             key_profile_y=key_profile_y,
             key_upper_profile_y=key_upper_profile_y,
-            blade_thickness=blade_thickness,
+            key_top_margin=key_top_margin,
+            rail_clearance=rail_clearance,
             pin_rest_y=pin_rest_y,
             key_entry_dx=entry_dx,
             element_bbox=element_bbox,
