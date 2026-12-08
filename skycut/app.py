@@ -33,7 +33,6 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
     QDialog,
@@ -65,6 +64,24 @@ from .video_engine import (
 
 
 IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
+AUTO_SKY_SENSITIVITY = 100
+AUTO_SKY_FEATHER = 0
+AUTO_SKY_BAND_RATIO = 0.28
+
+
+def _automatic_sky_request(
+    image_width: int,
+    image_height: int,
+) -> tuple[tuple[int, int, int, int], ProcessOptions]:
+    band_height = max(3, round(image_height * AUTO_SKY_BAND_RATIO))
+    return (
+        (0, 0, image_width, band_height),
+        ProcessOptions(
+            sensitivity=AUTO_SKY_SENSITIVITY,
+            feather=AUTO_SKY_FEATHER,
+            mode="connected",
+        ),
+    )
 
 
 def _aspect_preserving_size(
@@ -289,8 +306,7 @@ class MainWindow(QMainWindow):
         self.original_alpha: np.ndarray | None = None
         self.result_alpha: np.ndarray | None = None
         self.result_mask: np.ndarray | None = None
-        self.history: list[tuple[np.ndarray, np.ndarray]] = []
-        self.selection_role = "sky"
+        self.selection_role = "processing"
         self._thread: QThread | None = None
         self._worker: ProcessWorker | None = None
         self._video_thread: QThread | None = None
@@ -441,59 +457,15 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.file_label)
         layout.addSpacing(10)
 
-        step1 = QLabel("1  用鼠标框选一块天空")
+        step1 = QLabel("1  自动识别并抠除天空")
         step1.setObjectName("sectionTitle")
         layout.addWidget(step1)
-        hint = QLabel("框内可以带少量建筑或树枝，AI 会沿天际线自动识别。")
+        hint = QLabel(
+            "打开图片后自动执行，无需框选天空。固定参数：识别灵敏度 100，边缘羽化 0。"
+        )
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.clear_selection_button = QPushButton("清除框选")
-        self.clear_selection_button.clicked.connect(self.canvas.clear_selection)
-        layout.addWidget(self.clear_selection_button)
-
-        step2 = QLabel("2  调整抠除效果")
-        step2.setObjectName("sectionTitle")
-        layout.addWidget(step2)
-
-        sens_row = QHBoxLayout()
-        sens_label = QLabel("识别灵敏度")
-        sens_label.setObjectName("controlLabel")
-        self.sens_value = QLabel("55")
-        self.sens_value.setObjectName("valuePill")
-        sens_row.addWidget(sens_label)
-        sens_row.addStretch()
-        sens_row.addWidget(self.sens_value)
-        layout.addLayout(sens_row)
-        self.sens_slider = QSlider(Qt.Orientation.Horizontal)
-        self.sens_slider.setRange(0, 100)
-        self.sens_slider.setValue(55)
-        self.sens_slider.valueChanged.connect(
-            lambda value: self.sens_value.setText(str(value))
-        )
-        layout.addWidget(self.sens_slider)
-
-        feather_row = QHBoxLayout()
-        feather_label = QLabel("边缘羽化")
-        feather_label.setObjectName("controlLabel")
-        self.feather_value = QLabel("3 px")
-        self.feather_value.setObjectName("valuePill")
-        feather_row.addWidget(feather_label)
-        feather_row.addStretch()
-        feather_row.addWidget(self.feather_value)
-        layout.addLayout(feather_row)
-        self.feather_slider = QSlider(Qt.Orientation.Horizontal)
-        self.feather_slider.setRange(0, 20)
-        self.feather_slider.setValue(3)
-        self.feather_slider.valueChanged.connect(
-            lambda value: self.feather_value.setText(f"{value} px")
-        )
-        layout.addWidget(self.feather_slider)
-
-        self.process_button = QPushButton("开始抠除天空")
-        self.process_button.setObjectName("accent")
-        self.process_button.clicked.connect(self.process_image)
-        layout.addWidget(self.process_button)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
@@ -502,33 +474,7 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         layout.addWidget(self.progress)
 
-        view_label = QLabel("预览")
-        view_label.setObjectName("sectionTitle")
-        layout.addWidget(view_label)
-        view_row = QHBoxLayout()
-        view_row.setSpacing(6)
-        self.view_group = QButtonGroup(self)
-        self.view_group.setExclusive(True)
-        for text, mode in (("结果", "result"), ("原图", "original"), ("蒙版", "mask")):
-            button = QPushButton(text)
-            button.setCheckable(True)
-            button.setProperty("viewMode", True)
-            if mode == "result":
-                button.setChecked(True)
-            button.clicked.connect(lambda checked=False, m=mode: self.canvas.set_view_mode(m))
-            self.view_group.addButton(button)
-            view_row.addWidget(button)
-        layout.addLayout(view_row)
-
-        self.undo_button = QPushButton("撤销上次调整")
-        self.undo_button.clicked.connect(self.undo)
-        layout.addWidget(self.undo_button)
-        self.reset_button = QPushButton("撤回抠图 · 恢复原图")
-        self.reset_button.setObjectName("restore")
-        self.reset_button.clicked.connect(self.reset_result)
-        layout.addWidget(self.reset_button)
-
-        video_title = QLabel("3  生成钥匙锁芯视频")
+        video_title = QLabel("2  框选锁芯并生成转场")
         video_title.setObjectName("sectionTitle")
         layout.addWidget(video_title)
         video_hint = QLabel(
@@ -637,10 +583,6 @@ class MainWindow(QMainWindow):
         )
         self.backend_label.setObjectName("backend")
         layout.addWidget(self.backend_label)
-        self.export_button = QPushButton("导出透明 PNG")
-        self.export_button.setObjectName("primary")
-        self.export_button.clicked.connect(self.export_image)
-        layout.addWidget(self.export_button)
 
         author_title = QLabel("作者信息")
         author_title.setObjectName("sectionTitle")
@@ -694,20 +636,10 @@ class MainWindow(QMainWindow):
         return scroll
 
     def _setup_actions(self) -> None:
-        actions = [
-            ("open", QKeySequence.StandardKey.Open, self.open_image),
-            ("save", QKeySequence.StandardKey.Save, self.export_image),
-            ("undo", QKeySequence.StandardKey.Undo, self.undo),
-        ]
-        for name, shortcut, callback in actions:
-            action = QAction(name, self)
-            action.setShortcut(shortcut)
-            action.triggered.connect(callback)
-            self.addAction(action)
-        reset_action = QAction("reset", self)
-        reset_action.setShortcut(QKeySequence("Ctrl+R"))
-        reset_action.triggered.connect(self.reset_result)
-        self.addAction(reset_action)
+        open_action = QAction("open", self)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        open_action.triggered.connect(self.open_image)
+        self.addAction(open_action)
 
     def _apply_style(self) -> None:
         self.setStyleSheet(
@@ -765,19 +697,12 @@ class MainWindow(QMainWindow):
 
     def _set_loaded_state(self, loaded: bool) -> None:
         for widget in (
-            self.clear_selection_button,
-            self.process_button,
-            self.sens_slider,
-            self.feather_slider,
             self.strip_count_spin,
             self.duration_spin,
             self.resolution_combo,
             self.handle_style_combo,
         ):
             widget.setEnabled(loaded)
-        self.reset_button.setEnabled(loaded and self.result_alpha is not None)
-        self.export_button.setEnabled(loaded and self.result_alpha is not None)
-        self.undo_button.setEnabled(bool(self.history))
         self.select_building_button.setEnabled(
             loaded and self.result_alpha is not None
         )
@@ -789,6 +714,11 @@ class MainWindow(QMainWindow):
         )
         self.preview_video_button.setEnabled(can_make_video)
         self.generate_video_button.setEnabled(can_make_video)
+        self.canvas.set_selection_enabled(
+            loaded
+            and self.result_alpha is not None
+            and self.selection_role == "building"
+        )
 
     @Slot()
     def open_image(self) -> None:
@@ -797,6 +727,13 @@ class MainWindow(QMainWindow):
             self.load_path(Path(path))
 
     def load_path(self, path: Path) -> None:
+        if self._thread is not None or self._video_thread is not None:
+            QMessageBox.information(
+                self,
+                "正在处理",
+                "请等待当前自动识别或视频生成完成后再打开新图片。",
+            )
+            return
         try:
             with Image.open(path) as image:
                 image = ImageOps.exif_transpose(image)
@@ -806,45 +743,42 @@ class MainWindow(QMainWindow):
             self.current_path = path
             self.result_alpha = None
             self.result_mask = None
-            self.history.clear()
-            self.selection_role = "sky"
+            self.selection_role = "processing"
             self.canvas.set_image(self.rgb)
-            self.canvas.set_selection_label("天空提示区")
+            self.canvas.set_selection_enabled(False)
+            self.canvas.set_selection_label("锁芯建筑区域", clear=True)
             self.lock_preview_label.clear()
             self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
             self.file_label.setText(f"{path.name}\n{self.rgb.shape[1]} × {self.rgb.shape[0]} px")
-            self.statusBar().showMessage("请在图片上拖动鼠标，框选一块天空")
+            self.statusBar().showMessage(
+                "正在自动识别并抠除天空 · 灵敏度 100 · 边缘羽化 0"
+            )
             self._set_loaded_state(True)
+            self.process_image()
         except Exception as exc:
             QMessageBox.critical(self, "无法打开图片", f"{path}\n\n{exc}")
 
     @Slot(object)
     def _selection_changed(self, selection) -> None:
+        if self.selection_role != "building":
+            self.preview_video_button.setEnabled(False)
+            self.generate_video_button.setEnabled(False)
+            return
         if selection is None:
-            if self.selection_role == "building":
-                self.statusBar().showMessage("请框住要切成锁芯的建筑天际线区域")
-                self.lock_preview_label.clear()
-                self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
-            else:
-                self.statusBar().showMessage("框选已清除，请重新框选天空")
+            self.statusBar().showMessage("请框住要切成锁芯的建筑天际线区域")
+            self.lock_preview_label.clear()
+            self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
             self.preview_video_button.setEnabled(False)
             self.generate_video_button.setEnabled(False)
             return
         x1, y1, x2, y2 = selection
-        if self.selection_role == "building":
-            self.statusBar().showMessage(
-                f"锁芯区域 {x2 - x1} × {y2 - y1} px · 可以生成视频"
-            )
-            has_result = self.result_alpha is not None
-            self.preview_video_button.setEnabled(has_result)
-            self.generate_video_button.setEnabled(has_result)
-            self._refresh_lock_preview()
-        else:
-            self.statusBar().showMessage(
-                f"已框选 {x2 - x1} × {y2 - y1} px · 可以开始抠除"
-            )
-            self.preview_video_button.setEnabled(False)
-            self.generate_video_button.setEnabled(False)
+        self.statusBar().showMessage(
+            f"锁芯区域 {x2 - x1} × {y2 - y1} px · 可以生成视频"
+        )
+        has_result = self.result_alpha is not None
+        self.preview_video_button.setEnabled(has_result)
+        self.generate_video_button.setEnabled(has_result)
+        self._refresh_lock_preview()
 
     @Slot()
     def _refresh_lock_preview(self, *_args) -> None:
@@ -904,33 +838,20 @@ class MainWindow(QMainWindow):
     def process_image(self) -> None:
         if self.rgb is None:
             return
-        if self.selection_role != "sky":
-            self.selection_role = "sky"
-            self.canvas.set_selection_label("天空提示区", clear=True)
-            QMessageBox.information(
-                self,
-                "重新框选天空",
-                "已切换回天空框选模式，请重新框选一块天空后再开始抠除。",
-            )
-            return
-        if self.canvas.selection is None:
-            QMessageBox.information(self, "先框选天空", "请在照片上拖动鼠标，框选一块天空。")
-            return
         if self._thread is not None or self._video_thread is not None:
             return
 
-        if self.result_alpha is not None and self.result_mask is not None:
-            self.history.append((self.result_alpha.copy(), self.result_mask.copy()))
-            self.history = self.history[-10:]
-
-        options = ProcessOptions(
-            sensitivity=self.sens_slider.value(),
-            feather=self.feather_slider.value(),
-            mode="connected",
+        height, width = self.rgb.shape[:2]
+        automatic_sky_hint, options = _automatic_sky_request(
+            width,
+            height,
         )
         self._thread = QThread(self)
         self._worker = ProcessWorker(
-            self.engine, self.rgb.copy(), self.canvas.selection, options
+            self.engine,
+            self.rgb.copy(),
+            automatic_sky_hint,
+            options,
         )
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -939,11 +860,17 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._thread.quit)
         self._worker.failed.connect(self._thread.quit)
         self._thread.finished.connect(self._cleanup_thread)
-        self.process_button.setEnabled(False)
+        self.open_button.setEnabled(False)
+        self.select_building_button.setEnabled(False)
+        self.preview_video_button.setEnabled(False)
+        self.generate_video_button.setEnabled(False)
+        self.canvas.set_selection_enabled(False)
         self.progress.setRange(0, 0)
         self.progress.setTextVisible(False)
         self.progress.show()
-        self.statusBar().showMessage("正在识别天空，首次运行可能需要几秒…")
+        self.statusBar().showMessage(
+            "正在自动识别天空 · 灵敏度 100 · 边缘羽化 0"
+        )
         self._thread.start()
 
     @Slot(object, object, object)
@@ -954,26 +881,25 @@ class MainWindow(QMainWindow):
         self.result_mask = np.ascontiguousarray(mask)
         self.canvas.set_result(self.result_alpha, self.result_mask)
         self.canvas.set_view_mode("result")
-        buttons = self.view_group.buttons()
-        if buttons:
-            buttons[0].setChecked(True)
+        self.selection_role = "building"
+        self.canvas.set_selection_enabled(True)
+        self.canvas.set_selection_label("锁芯建筑区域", clear=True)
         self.backend_label.setText(f"● {info['backend']}")
         self.statusBar().showMessage(
-            f"完成 · 已抠除约 {info['removed_percent']:.1f}% 画面，可调整参数后再次处理"
+            f"天空已自动抠除约 {info['removed_percent']:.1f}% · 请框选锁芯建筑区域"
         )
-        self.export_button.setEnabled(True)
         self.select_building_button.setEnabled(True)
-        self.reset_button.setEnabled(True)
         self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
-        self.undo_button.setEnabled(bool(self.history))
 
     @Slot(str)
     def _process_failed(self, message: str) -> None:
-        if self.history and self.result_alpha is not None:
-            self.history.pop()
-        QMessageBox.critical(self, "处理失败", message)
-        self.statusBar().showMessage("处理失败，请调整框选后重试")
+        self.result_alpha = None
+        self.result_mask = None
+        self.selection_role = "processing"
+        self.canvas.set_selection_enabled(False)
+        QMessageBox.critical(self, "自动抠除天空失败", message)
+        self.statusBar().showMessage("自动抠除天空失败，请重新打开图片重试")
 
     @Slot()
     def _cleanup_thread(self) -> None:
@@ -984,49 +910,16 @@ class MainWindow(QMainWindow):
         self._worker = None
         self._thread = None
         self.progress.hide()
-        self.process_button.setEnabled(self.rgb is not None)
-
-    @Slot()
-    def undo(self) -> None:
-        if not self.history:
-            return
-        self.result_alpha, self.result_mask = self.history.pop()
-        self.canvas.set_result(self.result_alpha, self.result_mask)
-        self.export_button.setEnabled(True)
-        self.select_building_button.setEnabled(True)
-        self.reset_button.setEnabled(True)
-        self.undo_button.setEnabled(bool(self.history))
-        self.statusBar().showMessage("已撤销上一次处理")
-
-    @Slot()
-    def reset_result(self) -> None:
-        if self.rgb is None:
-            return
-        if self.result_alpha is not None and self.result_mask is not None:
-            self.history.append((self.result_alpha.copy(), self.result_mask.copy()))
-        self.result_alpha = None
-        self.result_mask = None
-        self.canvas.clear_result()
-        self.selection_role = "sky"
-        self.canvas.set_selection_label("天空提示区", clear=True)
-        self.canvas.set_view_mode("result")
-        self.export_button.setEnabled(False)
-        self.select_building_button.setEnabled(False)
-        self.reset_button.setEnabled(False)
-        self.preview_video_button.setEnabled(False)
-        self.generate_video_button.setEnabled(False)
-        self.lock_preview_label.clear()
-        self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
-        self.undo_button.setEnabled(bool(self.history))
-        self.statusBar().showMessage("已撤回抠图，恢复到未处理的原图")
+        self.open_button.setEnabled(True)
+        self._set_loaded_state(self.rgb is not None)
 
     @Slot()
     def select_building_region(self) -> None:
         if self.rgb is None or self.result_alpha is None:
             QMessageBox.information(
                 self,
-                "先完成天空抠除",
-                "请先框选天空并完成抠除，得到只保留建筑的透明结果。",
+                "正在自动抠除天空",
+                "请等待软件自动识别并抠除天空完成。",
             )
             return
         if self._thread is not None or self._video_thread is not None:
@@ -1164,11 +1057,10 @@ class MainWindow(QMainWindow):
         self._video_worker.failed.connect(self._video_thread.quit)
         self._video_thread.finished.connect(self._cleanup_video_thread)
 
-        self.process_button.setEnabled(False)
         self.select_building_button.setEnabled(False)
         self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
-        self.export_button.setEnabled(False)
+        self.open_button.setEnabled(False)
         self.video_progress.setRange(0, 100)
         self.video_progress.setValue(0)
         self.video_progress_label.setText("正在保存视频 · 0%")
@@ -1219,7 +1111,7 @@ class MainWindow(QMainWindow):
         self.video_progress_label.setText("正在保存视频 · 0%")
         loaded = self.rgb is not None
         has_result = self.result_alpha is not None
-        self.process_button.setEnabled(loaded)
+        self.open_button.setEnabled(True)
         self.select_building_button.setEnabled(loaded and has_result)
         can_make_video = (
             loaded
@@ -1229,8 +1121,6 @@ class MainWindow(QMainWindow):
         )
         self.preview_video_button.setEnabled(can_make_video)
         self.generate_video_button.setEnabled(can_make_video)
-        self.export_button.setEnabled(loaded and has_result)
-        self.reset_button.setEnabled(loaded and has_result)
 
     @Slot()
     def export_image(self) -> None:

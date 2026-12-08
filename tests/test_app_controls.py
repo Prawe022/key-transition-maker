@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PIL import Image
 from PySide6.QtWidgets import QApplication
 
-from skycut.app import MainWindow, _aspect_preserving_size
+from skycut.app import (
+    AUTO_SKY_FEATHER,
+    AUTO_SKY_SENSITIVITY,
+    MainWindow,
+    _aspect_preserving_size,
+    _automatic_sky_request,
+)
 
 
 def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
@@ -16,7 +24,16 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     assert window.windowTitle().startswith("钥匙转场制作")
     assert not hasattr(window, "mode_combo")
     assert not hasattr(window, "border_spin")
-    assert window.reset_button.text() == "撤回抠图 · 恢复原图"
+    assert not hasattr(window, "clear_selection_button")
+    assert not hasattr(window, "sens_slider")
+    assert not hasattr(window, "feather_slider")
+    assert not hasattr(window, "process_button")
+    assert not hasattr(window, "view_group")
+    assert not hasattr(window, "undo_button")
+    assert not hasattr(window, "reset_button")
+    assert not hasattr(window, "export_button")
+    assert AUTO_SKY_SENSITIVITY == 100
+    assert AUTO_SKY_FEATHER == 0
     assert window.handle_style_combo.count() == 4
     assert window.key_shape_preview_label.pixmap() is not None
     assert "锁芯示意图" in window.lock_preview_label.text()
@@ -37,6 +54,20 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     app.processEvents()
 
 
+def test_loading_a_photo_starts_automatic_sky_removal(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    image_path = tmp_path / "city.png"
+    Image.new("RGB", (320, 180), (120, 180, 230)).save(image_path)
+    window = MainWindow()
+    with patch.object(window, "process_image") as process_image:
+        window.load_path(image_path)
+    process_image.assert_called_once_with()
+    assert window.selection_role == "processing"
+    assert window.canvas.selection is None
+    window.close()
+    app.processEvents()
+
+
 def test_video_size_preserves_landscape_portrait_and_square_ratio() -> None:
     landscape = _aspect_preserving_size(1516, 850, 1080)
     portrait = _aspect_preserving_size(850, 1516, 1080)
@@ -46,3 +77,11 @@ def test_video_size_preserves_landscape_portrait_and_square_ratio() -> None:
     assert square == (1080, 1080)
     assert abs(landscape[0] / landscape[1] - 1516 / 850) < 0.001
     assert abs(portrait[0] / portrait[1] - 850 / 1516) < 0.001
+
+
+def test_automatic_sky_request_uses_fixed_parameters_and_top_band() -> None:
+    selection, options = _automatic_sky_request(1000, 500)
+    assert selection == (0, 0, 1000, 140)
+    assert options.sensitivity == 100
+    assert options.feather == 0
+    assert options.mode == "connected"

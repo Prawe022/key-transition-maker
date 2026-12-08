@@ -27,13 +27,14 @@ class ImageCanvas(QWidget):
         super().__init__(parent)
         self.setMouseTracking(True)
         self.setMinimumSize(520, 420)
-        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._rgb: np.ndarray | None = None
         self._alpha: np.ndarray | None = None
         self._mask: np.ndarray | None = None
         self._view_mode: ViewMode = "result"
         self._selection: tuple[int, int, int, int] | None = None
         self._selection_label = "天空提示区"
+        self._selection_enabled = False
         self._drag_start: QPoint | None = None
         self._drag_end: QPoint | None = None
         self._display_rect = QRectF()
@@ -73,6 +74,18 @@ class ImageCanvas(QWidget):
             self.clear_selection()
         else:
             self.update()
+
+    def set_selection_enabled(self, enabled: bool) -> None:
+        self._selection_enabled = bool(enabled)
+        self.setCursor(
+            Qt.CursorShape.CrossCursor
+            if self._selection_enabled
+            else Qt.CursorShape.ArrowCursor
+        )
+        if not self._selection_enabled:
+            self._drag_start = None
+            self._drag_end = None
+        self.update()
 
     def set_selection(
         self,
@@ -159,6 +172,7 @@ class ImageCanvas(QWidget):
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if (
             event.button() == Qt.MouseButton.LeftButton
+            and self._selection_enabled
             and self._rgb is not None
             and self._display_rect.contains(event.position())
         ):
