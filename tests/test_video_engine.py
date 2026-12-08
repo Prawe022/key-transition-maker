@@ -65,6 +65,16 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert np.array_equal(frames[-1], rgb)
     assert not np.array_equal(frames[3], frames[4])
     assert 0.30 * 360 < engine.scene.key.image.shape[0] < 0.50 * 360
+    assert np.max(
+        np.abs(
+            engine.scene.key_profile_y
+            - engine.scene.key_upper_profile_y
+            - engine.scene.blade_thickness
+        )
+    ) < 0.01
+    assert engine.scene.blade_thickness < 0.10 * engine.options.height
+    rail_bottom = engine.scene.rail.y + engine.scene.rail.image.shape[0]
+    assert engine.scene.pin_rest_y - rail_bottom == engine.scene.blade_thickness
     assert all(frame >= 0 for frame in engine.pin_trigger_frames)
     assert engine.pin_trigger_frames == sorted(
         engine.pin_trigger_frames, reverse=True
@@ -192,53 +202,22 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
         alpha_sums.append(int(key[..., 3].sum()))
 
         _, _, roi_right, _ = engine.scene.roi
-        upper_y = engine.scene.pin_rest_y - max(
-            14, round(engine.options.height * 0.024)
-        )
-        handle_depth = float(
-            np.percentile(
-                [
-                    pin.source_top - engine.scene.pin_rest_y
-                    for pin in engine.scene.pins
-                ],
-                85,
-            )
-        )
-        last_pin = max(
-            engine.scene.pins,
-            key=lambda pin: pin.contact_x,
-        )
-        join_depth = float(
-            engine.scene.key_profile_y[
-                last_pin.contact_x - engine.scene.roi[0]
-            ]
-            - engine.scene.pin_rest_y
-        )
+        join_upper_y = round(float(engine.scene.key_upper_profile_y[-1]))
+        join_lower_y = round(float(engine.scene.key_profile_y[-1]))
         handle = engine._handle_mask(
             (engine.options.height, engine.options.width),
             roi_right,
-            engine.scene.pin_rest_y,
-            upper_y,
-            join_depth,
-            handle_depth,
+            join_upper_y,
+            join_lower_y,
             style,
         )
         yy = np.flatnonzero(np.any(handle > 96, axis=1))
-        blade_height = (
-            engine.scene.pin_rest_y + round(handle_depth) - upper_y
-        )
+        blade_height = join_lower_y - join_upper_y
         assert yy[-1] - yy[0] >= blade_height * 1.55
 
         join_x = roi_right - engine.scene.key.x
         join_y = (
-            round(
-                (
-                    upper_y
-                    + engine.scene.pin_rest_y
-                    + round(join_depth)
-                )
-                * 0.5
-            )
+            round((join_upper_y + join_lower_y) * 0.5)
             - engine.scene.key.y
         )
         overlap = max(12, round(engine.options.width * 0.012))

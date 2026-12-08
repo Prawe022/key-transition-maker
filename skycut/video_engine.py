@@ -217,6 +217,8 @@ class PreparedScene:
     pins: list[PinAsset]
     skyline: np.ndarray
     key_profile_y: np.ndarray
+    key_upper_profile_y: np.ndarray
+    blade_thickness: int
     pin_rest_y: int
     key_entry_dx: int
     element_bbox: tuple[int, int, int, int]
@@ -279,7 +281,8 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
-    HANDLE_HEIGHT_RATIO = 2.05
+    BLADE_THICKNESS_RATIO = 0.082
+    HANDLE_HEIGHT_RATIO = 3.20
     HANDLE_MAX_HEIGHT_RATIO = 0.44
     HANDLE_WIDTH_RATIO = 0.23
 
@@ -377,10 +380,8 @@ class LockKeyVideoEngine:
         self,
         shape: tuple[int, int],
         x2: int,
-        rest_y: int,
-        upper_y: int,
-        join_depth: float,
-        handle_depth: float,
+        join_upper_y: int,
+        join_lower_y: int,
         style: str,
     ) -> np.ndarray:
         height, width = shape
@@ -390,22 +391,12 @@ class LockKeyVideoEngine:
         available = width - margin - head_start
         preferred = max(190, round(width * self.HANDLE_WIDTH_RATIO))
         head_width = int(np.clip(preferred, 150, max(150, available)))
+        join_upper_y = int(np.clip(join_upper_y, 4, height - 12))
         join_lower_y = int(
-            np.clip(
-                rest_y + round(join_depth),
-                upper_y + 8,
-                height - 4,
-            )
+            np.clip(join_lower_y, join_upper_y + 8, height - 4)
         )
-        representative_lower_y = int(
-            np.clip(
-                rest_y + round(handle_depth),
-                upper_y + 16,
-                height - 4,
-            )
-        )
-        center_y = round((upper_y + representative_lower_y) * 0.5)
-        blade_height = max(1, representative_lower_y - upper_y)
+        center_y = round((join_upper_y + join_lower_y) * 0.5)
+        blade_height = max(1, join_lower_y - join_upper_y)
         target_height = int(
             np.clip(
                 round(blade_height * self.HANDLE_HEIGHT_RATIO),
@@ -453,7 +444,7 @@ class LockKeyVideoEngine:
             neck_top = paste_y + int(np.percentile(left_rows, 10))
             neck_bottom = paste_y + int(np.percentile(left_rows, 90))
         else:
-            neck_top, neck_bottom = upper_y, representative_lower_y
+            neck_top, neck_bottom = join_upper_y, join_lower_y
         shaft_x = max(0, x2 - overlap * 2)
         blend_x = min(
             width - 1,
@@ -461,7 +452,7 @@ class LockKeyVideoEngine:
         )
         connector = np.array(
             [
-                [shaft_x, upper_y],
+                [shaft_x, join_upper_y],
                 [blend_x, neck_top],
                 [blend_x, neck_bottom],
                 [shaft_x, join_lower_y],
@@ -469,13 +460,13 @@ class LockKeyVideoEngine:
             dtype=np.int32,
         )
         cv2.fillPoly(mask, [connector], 255)
-        shaft_center_y = round((upper_y + join_lower_y) * 0.5)
+        shaft_center_y = round((join_upper_y + join_lower_y) * 0.5)
         neck_center_y = round((neck_top + neck_bottom) * 0.5)
         connector_thickness = max(
             10,
             round(
                 min(
-                    join_lower_y - upper_y,
+                    join_lower_y - join_upper_y,
                     max(10, neck_bottom - neck_top),
                 )
                 * 0.70
@@ -497,14 +488,18 @@ class LockKeyVideoEngine:
         depth: np.ndarray,
         roi: tuple[int, int, int, int],
         rest_y: int,
-        join_depth: float,
-        handle_depth: float,
-    ) -> tuple[PatchAsset, np.ndarray]:
+    ) -> tuple[PatchAsset, np.ndarray, np.ndarray, int]:
         height, width = original.shape[:2]
         x1, _, x2, _ = roi
-        body_height = max(14, round(height * 0.024))
-        upper_y = max(4, rest_y - body_height)
+        blade_thickness = max(
+            18,
+            round(height * self.BLADE_THICKNESS_RATIO),
+        )
         profile_y = rest_y + depth
+        upper_profile_y = np.maximum(
+            4.0,
+            profile_y - float(blade_thickness),
+        )
 
         shaft_mask = np.zeros((height, width), dtype=np.uint8)
         lower = np.column_stack(
@@ -513,24 +508,19 @@ class LockKeyVideoEngine:
                 np.round(profile_y).astype(np.int32),
             )
         )
-        tip_width = int(np.clip(round((x2 - x1) * 0.035), 12, 48))
-        upper = np.array(
-            [
-                [x2 - 1, upper_y],
-                [min(x2 - 1, x1 + tip_width), upper_y],
-                [x1, rest_y],
-            ],
-            dtype=np.int32,
+        upper = np.column_stack(
+            (
+                np.arange(x2 - 1, x1 - 1, -1, dtype=np.int32),
+                np.round(upper_profile_y[::-1]).astype(np.int32),
+            )
         )
         cv2.fillPoly(shaft_mask, [np.vstack((lower, upper))], 255)
 
         handle_mask = self._handle_mask(
             (height, width),
             x2,
-            rest_y,
-            upper_y,
-            join_depth,
-            handle_depth,
+            round(float(upper_profile_y[-1])),
+            round(float(profile_y[-1])),
             self.options.handle_style,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
@@ -543,7 +533,12 @@ class LockKeyVideoEngine:
 
         full = np.dstack((key_rgb, key_alpha.astype(np.uint8)))
         image, (bx, by) = _crop_rgba(full)
-        return PatchAsset(image=image, x=bx, y=by), profile_y.astype(np.float32)
+        return (
+            PatchAsset(image=image, x=bx, y=by),
+            profile_y.astype(np.float32),
+            upper_profile_y.astype(np.float32),
+            blade_thickness,
+        )
 
     def _make_rail(
         self,
@@ -610,29 +605,31 @@ class LockKeyVideoEngine:
         original, keep_alpha, roi = self._fit_to_output()
         skyline = self._skyline_profile(keep_alpha, roi)
         x1, y1, x2, y2 = roi
-        pin_rest_y = y1
+        # Align the loose pins to the actual highest retained building pixel,
+        # rather than the user's selection-box edge. This creates a stable,
+        # intentional clearance above the pins even if the box contains sky.
+        pin_rest_y = int(round(float(np.min(skyline[x1:x2]))))
         pins = self._make_pins(original, keep_alpha, roi, skyline)
-        depth = self._key_depth_profile(skyline, roi)
-        valid_depths = np.array(
-            [pin.source_top - pin_rest_y for pin in pins],
-            dtype=np.float32,
+        # The profile stays on the original skyline, while its upper edge
+        # follows at a fixed distance. This preserves the exact complementary
+        # teeth without filling the whole skyline amplitude as a thick blade.
+        depth = np.maximum(
+            0.0,
+            skyline[x1:x2].astype(np.float32) - float(pin_rest_y),
         )
-        handle_depth = float(np.percentile(valid_depths, 85))
-        last_pin = max(pins, key=lambda pin: pin.contact_x)
-        join_depth = float(
-            skyline[last_pin.contact_x] - pin_rest_y
-        )
-        key, key_profile_y = self._make_key(
+        (
+            key,
+            key_profile_y,
+            key_upper_profile_y,
+            blade_thickness,
+        ) = self._make_key(
             original,
             depth,
             roi,
             pin_rest_y,
-            join_depth,
-            handle_depth,
         )
-        body_height = max(14, round(self.options.height * 0.024))
-        upper_y = max(4, pin_rest_y - body_height)
-        rail = self._make_rail(original, roi, upper_y)
+        rail_bottom_y = max(4, pin_rest_y - blade_thickness)
+        rail = self._make_rail(original, roi, rail_bottom_y)
         entry_dx = self.options.width - key.x + round(self.options.width * 0.025)
         element_bbox = (
             min(key.x, rail.x, x1),
@@ -654,6 +651,8 @@ class LockKeyVideoEngine:
             pins=pins,
             skyline=skyline,
             key_profile_y=key_profile_y,
+            key_upper_profile_y=key_upper_profile_y,
+            blade_thickness=blade_thickness,
             pin_rest_y=pin_rest_y,
             key_entry_dx=entry_dx,
             element_bbox=element_bbox,
