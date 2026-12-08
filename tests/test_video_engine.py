@@ -97,6 +97,7 @@ def test_storyboard_has_all_animation_stages() -> None:
             engine.scene.key_profile_y[
                 pin.contact_x - engine.scene.roi[0]
             ]
+            - pin.contact_offset_y
             for pin in engine.scene.pins
         ],
         dtype=np.float32,
@@ -192,10 +193,25 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
 
         _, _, roi_right, _ = engine.scene.roi
         upper_y = engine.scene.pin_rest_y - max(
-            22, round(engine.options.height * 0.043)
+            14, round(engine.options.height * 0.024)
         )
-        max_depth = float(
-            engine.scene.key_profile_y.max()
+        handle_depth = float(
+            np.percentile(
+                [
+                    pin.source_top - engine.scene.pin_rest_y
+                    for pin in engine.scene.pins
+                ],
+                85,
+            )
+        )
+        last_pin = max(
+            engine.scene.pins,
+            key=lambda pin: pin.contact_x,
+        )
+        join_depth = float(
+            engine.scene.key_profile_y[
+                last_pin.contact_x - engine.scene.roi[0]
+            ]
             - engine.scene.pin_rest_y
         )
         handle = engine._handle_mask(
@@ -203,11 +219,14 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
             roi_right,
             engine.scene.pin_rest_y,
             upper_y,
-            max_depth,
+            join_depth,
+            handle_depth,
             style,
         )
         yy = np.flatnonzero(np.any(handle > 96, axis=1))
-        blade_height = engine.scene.pin_rest_y + round(max_depth) - upper_y
+        blade_height = (
+            engine.scene.pin_rest_y + round(handle_depth) - upper_y
+        )
         assert yy[-1] - yy[0] >= blade_height * 1.55
 
         join_x = roi_right - engine.scene.key.x
@@ -216,7 +235,7 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
                 (
                     upper_y
                     + engine.scene.pin_rest_y
-                    + round(max_depth)
+                    + round(join_depth)
                 )
                 * 0.5
             )

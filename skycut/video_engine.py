@@ -204,6 +204,7 @@ class PinAsset:
     source_top: int
     center_x: int
     contact_x: int
+    contact_offset_y: float
 
 
 @dataclass
@@ -349,16 +350,13 @@ class LockKeyVideoEngine:
         valid = np.flatnonzero(np.isfinite(segment))
         if valid.size < max(8, round(segment.size * 0.08)):
             raise ValueError("框选区域内识别到的建筑太少，请重新框选城市天际线")
+        # Preserve the actual cutout edge pixel by pixel. Columns without a
+        # building use only linear bridging between the nearest real edge
+        # samples; extending them to the ROI bottom would make the key blade
+        # unnecessarily thick.
         missing = np.flatnonzero(~np.isfinite(segment))
         if missing.size:
             segment[missing] = np.interp(missing, valid, segment[valid])
-
-        kernel = min(11, segment.size if segment.size % 2 else segment.size - 1)
-        if kernel >= 3:
-            pad = kernel // 2
-            padded = np.pad(segment, (pad, pad), mode="edge")
-            windows = np.lib.stride_tricks.sliding_window_view(padded, kernel)
-            segment[:] = np.median(windows, axis=1)
         profile[:x1] = segment[0]
         profile[x2:] = segment[-1]
         return profile
@@ -367,24 +365,12 @@ class LockKeyVideoEngine:
         self,
         skyline: np.ndarray,
         roi: tuple[int, int, int, int],
-        pins: list[PinAsset],
     ) -> np.ndarray:
         x1, y1, x2, _ = roi
         depth = np.maximum(
             0.0,
             skyline[x1:x2].astype(np.float32) - float(y1),
         )
-
-        # Each lock strip is cropped from its exact original top coordinate.
-        # Make the matching key tooth constant across that strip so the pin is
-        # driven back to the same source_top when the key reaches dx == 0.
-        for pin in pins:
-            local_x1 = int(np.clip(pin.x - x1, 0, depth.size))
-            local_x2 = int(
-                np.clip(pin.x + pin.image.shape[1] - x1, 0, depth.size)
-            )
-            if local_x2 > local_x1:
-                depth[local_x1:local_x2] = float(pin.source_top - y1)
         return np.ascontiguousarray(depth, dtype=np.float32)
 
     def _handle_mask(
@@ -393,7 +379,8 @@ class LockKeyVideoEngine:
         x2: int,
         rest_y: int,
         upper_y: int,
-        max_depth: float,
+        join_depth: float,
+        handle_depth: float,
         style: str,
     ) -> np.ndarray:
         height, width = shape
@@ -403,9 +390,22 @@ class LockKeyVideoEngine:
         available = width - margin - head_start
         preferred = max(190, round(width * self.HANDLE_WIDTH_RATIO))
         head_width = int(np.clip(preferred, 150, max(150, available)))
-        lower_y = rest_y + round(max_depth)
-        center_y = round((upper_y + lower_y) * 0.5)
-        blade_height = max(1, lower_y - upper_y)
+        join_lower_y = int(
+            np.clip(
+                rest_y + round(join_depth),
+                upper_y + 8,
+                height - 4,
+            )
+        )
+        representative_lower_y = int(
+            np.clip(
+                rest_y + round(handle_depth),
+                upper_y + 16,
+                height - 4,
+            )
+        )
+        center_y = round((upper_y + representative_lower_y) * 0.5)
+        blade_height = max(1, representative_lower_y - upper_y)
         target_height = int(
             np.clip(
                 round(blade_height * self.HANDLE_HEIGHT_RATIO),
@@ -439,41 +439,56 @@ class LockKeyVideoEngine:
         ]
         np.maximum(target, resized, out=target)
 
-        left_band = resized[:, : max(2, round(resized.shape[1] * 0.06))]
+        band_x1 = min(
+            resized.shape[1] - 1,
+            max(0, round(resized.shape[1] * 0.06)),
+        )
+        band_x2 = min(
+            resized.shape[1],
+            max(band_x1 + 2, round(resized.shape[1] * 0.20)),
+        )
+        left_band = resized[:, band_x1:band_x2]
         left_rows = np.flatnonzero(np.any(left_band > 96, axis=1))
         if left_rows.size:
             neck_top = paste_y + int(np.percentile(left_rows, 10))
             neck_bottom = paste_y + int(np.percentile(left_rows, 90))
         else:
-            neck_top, neck_bottom = upper_y, lower_y
+            neck_top, neck_bottom = upper_y, representative_lower_y
+        shaft_x = max(0, x2 - overlap * 2)
+        blend_x = min(
+            width - 1,
+            paste_x + max(18, round(resized.shape[1] * 0.18)),
+        )
         connector = np.array(
             [
-                [x2 - overlap, upper_y],
-                [paste_x + 3, neck_top],
-                [paste_x + 3, neck_bottom],
-                [x2 - overlap, lower_y],
+                [shaft_x, upper_y],
+                [blend_x, neck_top],
+                [blend_x, neck_bottom],
+                [shaft_x, join_lower_y],
             ],
             dtype=np.int32,
         )
         cv2.fillPoly(mask, [connector], 255)
-
-        # Build a solid overlap bridge between the image-derived teeth and the
-        # supplied handle silhouette. Some reference outlines have deep notches
-        # at the cropped neck; without this bridge those notches can leave a
-        # visible black seam even when the two masks technically touch.
-        bridge_x1 = max(0, x2 - overlap * 2)
-        bridge_x2 = min(
-            width - 1,
-            paste_x + max(16, round(resized.shape[1] * 0.16)),
+        shaft_center_y = round((upper_y + join_lower_y) * 0.5)
+        neck_center_y = round((neck_top + neck_bottom) * 0.5)
+        connector_thickness = max(
+            10,
+            round(
+                min(
+                    join_lower_y - upper_y,
+                    max(10, neck_bottom - neck_top),
+                )
+                * 0.70
+            ),
         )
-        if bridge_x2 >= bridge_x1:
-            cv2.rectangle(
-                mask,
-                (bridge_x1, upper_y),
-                (bridge_x2, lower_y),
-                255,
-                thickness=-1,
-            )
+        cv2.line(
+            mask,
+            (shaft_x, shaft_center_y),
+            (blend_x, neck_center_y),
+            255,
+            connector_thickness,
+            cv2.LINE_AA,
+        )
         return mask
 
     def _make_key(
@@ -482,10 +497,12 @@ class LockKeyVideoEngine:
         depth: np.ndarray,
         roi: tuple[int, int, int, int],
         rest_y: int,
+        join_depth: float,
+        handle_depth: float,
     ) -> tuple[PatchAsset, np.ndarray]:
         height, width = original.shape[:2]
         x1, _, x2, _ = roi
-        body_height = max(22, round(height * 0.043))
+        body_height = max(14, round(height * 0.024))
         upper_y = max(4, rest_y - body_height)
         profile_y = rest_y + depth
 
@@ -512,7 +529,8 @@ class LockKeyVideoEngine:
             x2,
             rest_y,
             upper_y,
-            float(depth.max(initial=0.0)),
+            join_depth,
+            handle_depth,
             self.options.handle_style,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
@@ -531,13 +549,13 @@ class LockKeyVideoEngine:
         self,
         original: np.ndarray,
         roi: tuple[int, int, int, int],
+        upper_y: int,
     ) -> PatchAsset:
         height, _ = original.shape[:2]
-        x1, y1, x2, _ = roi
+        x1, _, x2, _ = roi
         rail_h = max(4, round(height * 0.007))
-        rail_y = max(5, y1 - round(height * 0.065))
-        sample_y = max(0, y1 - round(height * 0.105))
-        sample = original[sample_y : sample_y + rail_h, x1:x2]
+        rail_y = max(3, upper_y - rail_h)
+        sample = original[rail_y : rail_y + rail_h, x1:x2]
         if sample.shape[0] != rail_h:
             sample = cv2.resize(sample, (x2 - x1, rail_h), interpolation=cv2.INTER_LINEAR)
         image = np.dstack(
@@ -550,6 +568,7 @@ class LockKeyVideoEngine:
         original: np.ndarray,
         keep_alpha: np.ndarray,
         roi: tuple[int, int, int, int],
+        skyline: np.ndarray,
     ) -> list[PinAsset]:
         x1, y1, x2, y2 = roi
         count = int(np.clip(self.options.strip_count, 4, 32))
@@ -563,7 +582,13 @@ class LockKeyVideoEngine:
             yy = np.flatnonzero(np.any(region_alpha > 96, axis=1))
             if yy.size == 0:
                 continue
+            valid_columns = np.flatnonzero(
+                np.any(region_alpha > 96, axis=0)
+            )
+            if valid_columns.size == 0:
+                continue
             top = y1 + int(yy[0])
+            contact_x = px1 + int(valid_columns[-1])
             rgb_patch = original[top:y2, px1:px2]
             alpha_patch = keep_alpha[top:y2, px1:px2]
             image = np.dstack((rgb_patch, alpha_patch.astype(np.uint8)))
@@ -573,7 +598,8 @@ class LockKeyVideoEngine:
                     x=px1,
                     source_top=top,
                     center_x=(px1 + px2) // 2,
-                    contact_x=px2 - 1,
+                    contact_x=contact_x,
+                    contact_offset_y=float(skyline[contact_x] - top),
                 )
             )
         if len(pins) < 3:
@@ -585,10 +611,28 @@ class LockKeyVideoEngine:
         skyline = self._skyline_profile(keep_alpha, roi)
         x1, y1, x2, y2 = roi
         pin_rest_y = y1
-        pins = self._make_pins(original, keep_alpha, roi)
-        depth = self._key_depth_profile(skyline, roi, pins)
-        key, key_profile_y = self._make_key(original, depth, roi, pin_rest_y)
-        rail = self._make_rail(original, roi)
+        pins = self._make_pins(original, keep_alpha, roi, skyline)
+        depth = self._key_depth_profile(skyline, roi)
+        valid_depths = np.array(
+            [pin.source_top - pin_rest_y for pin in pins],
+            dtype=np.float32,
+        )
+        handle_depth = float(np.percentile(valid_depths, 85))
+        last_pin = max(pins, key=lambda pin: pin.contact_x)
+        join_depth = float(
+            skyline[last_pin.contact_x] - pin_rest_y
+        )
+        key, key_profile_y = self._make_key(
+            original,
+            depth,
+            roi,
+            pin_rest_y,
+            join_depth,
+            handle_depth,
+        )
+        body_height = max(14, round(self.options.height * 0.024))
+        upper_y = max(4, pin_rest_y - body_height)
+        rail = self._make_rail(original, roi, upper_y)
         entry_dx = self.options.width - key.x + round(self.options.width * 0.025)
         element_bbox = (
             min(key.x, rail.x, x1),
@@ -682,12 +726,13 @@ class LockKeyVideoEngine:
                         if trigger_frames[pin_index] < 0:
                             trigger_frames[pin_index] = frame_index
                         surface_y, slope = self._profile_surface(local_x)
+                        target_pin_y = surface_y - pin.contact_offset_y
                         surface_velocity_y = slope * (-key_velocity_x)
-                        if y[pin_index] < surface_y:
+                        if y[pin_index] < target_pin_y:
                             relative_velocity = (
                                 velocity_y[pin_index] - surface_velocity_y
                             )
-                            y[pin_index] = surface_y
+                            y[pin_index] = target_pin_y
                             if relative_velocity < 0.0:
                                 velocity_y[pin_index] = (
                                     surface_velocity_y
