@@ -283,13 +283,8 @@ class LockKeyVideoEngine:
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
     KEY_TOP_MARGIN_RATIO = 0.040
-    HANDLE_HEIGHT_RATIO = 2.18
-    HANDLE_MAX_HEIGHT_RATIO = 0.47
-    HANDLE_WIDTH_RATIO = 0.245
-    HANDLE_REFERENCE_LOCK_RATIO = 0.50
-    HANDLE_LOCK_LENGTH_GAIN = 0.60
-    HANDLE_MIN_LOCK_SCALE = 0.82
-    HANDLE_MAX_LOCK_SCALE = 1.20
+    HANDLE_PHOTO_WIDTH_RATIO = 0.28
+    HANDLE_PHOTO_HEIGHT_RATIO = 0.50
     KEY_TIP_LENGTH_RATIO = 0.020
     KEY_TIP_UPPER_DROP_RATIO = 0.28
     KEY_TIP_LOWER_DROP_RATIO = 0.62
@@ -386,18 +381,9 @@ class LockKeyVideoEngine:
 
     @classmethod
     def _handle_scale(cls, width: int, lock_length: int | None) -> float:
-        if lock_length is None:
-            return 1.0
-        lock_ratio = float(np.clip(lock_length / max(1, width), 0.0, 1.0))
-        return float(
-            np.clip(
-                1.0
-                + (lock_ratio - cls.HANDLE_REFERENCE_LOCK_RATIO)
-                * cls.HANDLE_LOCK_LENGTH_GAIN,
-                cls.HANDLE_MIN_LOCK_SCALE,
-                cls.HANDLE_MAX_LOCK_SCALE,
-            )
-        )
+        """Compatibility helper: handle size no longer depends on lock length."""
+        del width, lock_length
+        return 1.0
 
     def _handle_mask(
         self,
@@ -412,10 +398,11 @@ class LockKeyVideoEngine:
         margin = max(10, round(width * 0.018))
         overlap = max(12, round(width * 0.012))
         head_start = max(0, x2 - overlap)
-        handle_scale = self._handle_scale(width, lock_length)
-        preferred = round(
-            width * self.HANDLE_WIDTH_RATIO * handle_scale
-        )
+        # Size the handle from the complete photo/output canvas, not from raw
+        # lock pixels, selected lock length, or the local tooth height at the
+        # join.  This keeps the same visual proportion for low- and
+        # high-resolution photos.
+        preferred = round(width * self.HANDLE_PHOTO_WIDTH_RATIO)
         min_head_width = max(48, round(width * 0.12))
         max_head_width = max(min_head_width, round(width * 0.38))
         head_width = int(
@@ -426,20 +413,9 @@ class LockKeyVideoEngine:
             np.clip(join_lower_y, join_upper_y + 8, height - 4)
         )
         center_y = round((join_upper_y + join_lower_y) * 0.5)
-        blade_height = max(1, join_lower_y - join_upper_y)
-        base_target_height = int(
-            np.clip(
-                round(blade_height * self.HANDLE_HEIGHT_RATIO),
-                round(height * 0.20),
-                round(height * self.HANDLE_MAX_HEIGHT_RATIO),
-            )
-        )
-        target_height = int(
-            np.clip(
-                round(base_target_height * handle_scale),
-                round(height * 0.16),
-                round(height * 0.56),
-            )
+        target_height = max(
+            48,
+            round(height * self.HANDLE_PHOTO_HEIGHT_RATIO),
         )
         _, template = _template_images(style)
         scale = min(head_width / template.shape[1], target_height / template.shape[0])
@@ -594,7 +570,6 @@ class LockKeyVideoEngine:
             round(float(upper_profile_y[-1])),
             round(float(profile_y[-1])),
             self.options.handle_style,
-            lock_length=x2 - x1,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
         key_alpha = cv2.GaussianBlur(key_alpha, (0, 0), sigmaX=0.45)

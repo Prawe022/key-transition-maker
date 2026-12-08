@@ -64,7 +64,7 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert np.mean(frames[0]) < np.mean(rgb)
     assert np.array_equal(frames[-1], rgb)
     assert not np.array_equal(frames[3], frames[4])
-    assert 0.20 * 360 < engine.scene.key.image.shape[0] < 0.40 * 360
+    assert 0.20 * 360 < engine.scene.key.image.shape[0] < 0.52 * 360
     assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
     assert (
         engine.scene.pin_rest_y - engine.scene.key_upper_profile_y[0]
@@ -318,7 +318,7 @@ def test_key_front_has_proportional_bevel_and_keeps_flat_upper_edge() -> None:
     assert abs(measured_extensions[1] - 2 * measured_extensions[0]) <= 3
 
 
-def test_handle_grows_with_lock_length_without_changing_key_width() -> None:
+def test_handle_uses_photo_ratio_without_changing_key_width() -> None:
     rgb, alpha = synthetic_city()
     engine = LockKeyVideoEngine(
         rgb,
@@ -343,8 +343,8 @@ def test_handle_grows_with_lock_length_without_changing_key_width() -> None:
         yy, xx = np.where(mask > 96)
         return int(xx.max() - xx.min() + 1), int(yy.max() - yy.min() + 1)
 
-    assert engine._handle_scale(engine.options.width, short_length) < 1.0
-    assert engine._handle_scale(engine.options.width, long_length) > 1.0
+    assert engine._handle_scale(engine.options.width, short_length) == 1.0
+    assert engine._handle_scale(engine.options.width, long_length) == 1.0
     for style, _, _ in KEY_TEMPLATES:
         short_mask = engine._handle_mask(
             (engine.options.height, engine.options.width),
@@ -362,10 +362,7 @@ def test_handle_grows_with_lock_length_without_changing_key_width() -> None:
             style,
             lock_length=long_length,
         )
-        short_width, short_height = opaque_size(short_mask)
-        long_width, long_height = opaque_size(long_mask)
-        assert long_width > short_width
-        assert long_height > short_height
+        assert np.array_equal(short_mask, long_mask)
 
     # Handle scaling is isolated from the skyline-derived shaft geometry.
     assert engine.scene.key_top_margin == round(
@@ -377,3 +374,28 @@ def test_handle_grows_with_lock_length_without_changing_key_width() -> None:
         engine.scene.key_profile_y,
         engine.scene.skyline[x1:x2],
     )
+
+    masks: list[np.ndarray] = []
+    for width, height in ((320, 180), (640, 360)):
+        masks.append(
+            engine._handle_mask(
+                (height, width),
+                round(width * 0.72),
+                round(height * 0.34),
+                round(height * 0.48),
+                "photo_4",
+                lock_length=round(width * 0.30),
+            )
+        )
+    small_width, small_height = opaque_size(masks[0])
+    large_width, large_height = opaque_size(masks[1])
+    relative_widths = (
+        small_width / 320.0,
+        large_width / 640.0,
+    )
+    relative_heights = (
+        small_height / 180.0,
+        large_height / 360.0,
+    )
+    assert abs(relative_widths[1] - relative_widths[0]) <= 0.025
+    assert abs(relative_heights[1] - relative_heights[0]) <= 0.025
