@@ -256,3 +256,63 @@ def test_key_top_and_rail_spacing_scale_with_output_resolution() -> None:
     assert abs(large.scene.rail_clearance - 2 * small.scene.rail_clearance) <= 1
     assert float(np.ptp(small.scene.key_upper_profile_y)) == 0.0
     assert float(np.ptp(large.scene.key_upper_profile_y)) == 0.0
+
+
+def test_key_front_has_proportional_bevel_and_keeps_flat_upper_edge() -> None:
+    rgb, alpha = synthetic_city()
+    engines = [
+        LockKeyVideoEngine(
+            rgb,
+            alpha,
+            (90, 130, 480, 300),
+            VideoOptions(
+                strip_count=8,
+                duration=1.0,
+                fps=5,
+                width=width,
+                height=height,
+                handle_style="photo_1",
+            ),
+        )
+        for width, height in ((320, 180), (640, 360))
+    ]
+
+    measured_extensions: list[int] = []
+    for engine in engines:
+        key = engine.scene.key
+        roi_left = engine.scene.roi[0]
+        expected_tip_length = round(
+            engine.options.width * engine.KEY_TIP_LENGTH_RATIO
+        )
+        measured_extension = roi_left - key.x
+        measured_extensions.append(measured_extension)
+        assert abs(measured_extension - expected_tip_length) <= 3
+
+        upper_y = round(float(engine.scene.key_upper_profile_y[0]))
+        profile_y = round(float(engine.scene.key_profile_y[0]))
+        expected_tip_x = roi_left - expected_tip_length
+
+        def alpha_at(global_x: int, global_y: int) -> int:
+            local_x = global_x - key.x
+            local_y = global_y - key.y
+            if (
+                local_x < 0
+                or local_y < 0
+                or local_x >= key.image.shape[1]
+                or local_y >= key.image.shape[0]
+            ):
+                return 0
+            return int(key.image[local_y, local_x, 3])
+
+        # The old square front filled this top-left point.  The new bevel
+        # leaves it transparent but keeps a solid short vertical face lower
+        # down, while the shaft immediately behind it still has a flat top.
+        assert alpha_at(expected_tip_x, upper_y) < 80
+        assert alpha_at(
+            expected_tip_x,
+            round((upper_y + profile_y) * 0.5),
+        ) > 160
+        assert alpha_at(roi_left, upper_y + 1) > 160
+        assert float(np.ptp(engine.scene.key_upper_profile_y)) == 0.0
+
+    assert abs(measured_extensions[1] - 2 * measured_extensions[0]) <= 3

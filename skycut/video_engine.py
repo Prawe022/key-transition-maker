@@ -286,6 +286,9 @@ class LockKeyVideoEngine:
     HANDLE_HEIGHT_RATIO = 2.05
     HANDLE_MAX_HEIGHT_RATIO = 0.44
     HANDLE_WIDTH_RATIO = 0.23
+    KEY_TIP_LENGTH_RATIO = 0.020
+    KEY_TIP_UPPER_DROP_RATIO = 0.28
+    KEY_TIP_LOWER_DROP_RATIO = 0.62
 
     def __init__(
         self,
@@ -505,6 +508,26 @@ class LockKeyVideoEngine:
         )
 
         shaft_mask = np.zeros((height, width), dtype=np.uint8)
+        first_profile_y = int(round(float(profile_y[0])))
+        first_blade_height = max(8, first_profile_y - upper_y)
+        tip_length = max(4, round(width * self.KEY_TIP_LENGTH_RATIO))
+        tip_x = max(0, x1 - tip_length)
+        tip_upper_y = int(
+            np.clip(
+                upper_y
+                + round(first_blade_height * self.KEY_TIP_UPPER_DROP_RATIO),
+                upper_y + 2,
+                max(upper_y + 2, first_profile_y - 3),
+            )
+        )
+        tip_lower_y = int(
+            np.clip(
+                upper_y
+                + round(first_blade_height * self.KEY_TIP_LOWER_DROP_RATIO),
+                tip_upper_y + 2,
+                max(tip_upper_y + 2, first_profile_y - 1),
+            )
+        )
         lower = np.column_stack(
             (
                 np.arange(x1, x2, dtype=np.int32),
@@ -517,7 +540,20 @@ class LockKeyVideoEngine:
                 np.round(upper_profile_y[::-1]).astype(np.int32),
             )
         )
-        cv2.fillPoly(shaft_mask, [np.vstack((lower, upper))], 255)
+        # Add the characteristic key nose in front of the skyline-derived
+        # shaft: a proportional upper bevel, a short vertical face, and a
+        # lower bevel that joins the first complementary tooth.  The nose
+        # extends to the left of the lock ROI, while the physical tooth
+        # profile still begins at x1 and therefore stays exactly aligned with
+        # the original building edge at the end of the insertion.
+        tip = np.array(
+            [
+                [tip_x, tip_upper_y],
+                [tip_x, tip_lower_y],
+            ],
+            dtype=np.int32,
+        )
+        cv2.fillPoly(shaft_mask, [np.vstack((lower, upper, tip))], 255)
 
         handle_mask = self._handle_mask(
             (height, width),
