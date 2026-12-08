@@ -2,9 +2,14 @@ import sys
 
 
 def self_test() -> int:
+    import tempfile
+    from pathlib import Path
+
+    import cv2
     import numpy as np
 
     from skycut.engine import ProcessOptions, SkySegmentationEngine
+    from skycut.video_engine import LockKeyVideoEngine, VideoOptions
 
     image = np.zeros((180, 320, 3), dtype=np.uint8)
     image[:115] = (105, 175, 235)
@@ -19,6 +24,27 @@ def self_test() -> int:
         and float(np.mean(alpha[:70])) < 80.0
         and float(np.mean(alpha[145:])) > 220.0
     )
+    keep = np.zeros((180, 320), dtype=np.uint8)
+    keep[85:160, 45:245] = 255
+    video_engine = LockKeyVideoEngine(
+        image,
+        keep,
+        (45, 75, 245, 160),
+        VideoOptions(8, 1.0, 5, 320, 180, 1),
+    )
+    video_frame = video_engine.render_frame(0.8)
+    valid = valid and video_frame.shape == (180, 320, 3)
+    with tempfile.TemporaryDirectory(prefix="skycut-selftest-") as temp_dir:
+        video_path = Path(temp_dir) / "codec-test.mp4"
+        video_engine.write_video(video_path)
+        capture = cv2.VideoCapture(str(video_path))
+        valid = (
+            valid
+            and video_path.stat().st_size > 1_000
+            and capture.isOpened()
+            and int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) == 5
+        )
+        capture.release()
     return 0 if valid else 2
 
 

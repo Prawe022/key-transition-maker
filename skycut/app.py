@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QSpinBox,
     QStatusBar,
     QVBoxLayout,
     QWidget,
@@ -39,6 +41,7 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .canvas import ImageCanvas
 from .engine import ProcessOptions, SkySegmentationEngine, resource_path
+from .video_engine import LockKeyVideoEngine, VideoOptions
 
 
 IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
@@ -72,6 +75,40 @@ class ProcessWorker(QObject):
             self.failed.emit(f"{exc}\n\n{traceback.format_exc(limit=2)}")
 
 
+class VideoWorker(QObject):
+    progress = Signal(int)
+    finished = Signal(str)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        rgb: np.ndarray,
+        keep_alpha: np.ndarray,
+        selection: tuple[int, int, int, int],
+        options: VideoOptions,
+        output_path: str,
+    ) -> None:
+        super().__init__()
+        self.rgb = rgb
+        self.keep_alpha = keep_alpha
+        self.selection = selection
+        self.options = options
+        self.output_path = output_path
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            engine = LockKeyVideoEngine(
+                self.rgb, self.keep_alpha, self.selection, self.options
+            )
+            output = engine.write_video(
+                self.output_path, lambda value: self.progress.emit(value)
+            )
+            self.finished.emit(str(output))
+        except Exception as exc:
+            self.failed.emit(f"{exc}\n\n{traceback.format_exc(limit=3)}")
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -87,8 +124,11 @@ class MainWindow(QMainWindow):
         self.result_alpha: np.ndarray | None = None
         self.result_mask: np.ndarray | None = None
         self.history: list[tuple[np.ndarray, np.ndarray]] = []
+        self.selection_role = "sky"
         self._thread: QThread | None = None
         self._worker: ProcessWorker | None = None
+        self._video_thread: QThread | None = None
+        self._video_worker: VideoWorker | None = None
 
         self.canvas = ImageCanvas()
         self.canvas.selection_changed.connect(self._selection_changed)
@@ -119,7 +159,7 @@ class MainWindow(QMainWindow):
 
         title = QLabel("天空橡皮擦")
         title.setObjectName("title")
-        subtitle = QLabel("框一下，天空就消失")
+        subtitle = QLabel("抠除天空，并把城市天际线变成钥匙动画")
         subtitle.setObjectName("subtitle")
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -232,6 +272,63 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self.reset_button)
         layout.addLayout(action_row)
 
+        video_title = QLabel("3  生成钥匙锁芯视频")
+        video_title.setObjectName("sectionTitle")
+        layout.addWidget(video_title)
+        video_hint = QLabel(
+            "完成天空抠除后，框住要切成锁芯的建筑带。建议保留大楼屋顶到建筑底部，右侧留出地标作为钥匙头。"
+        )
+        video_hint.setObjectName("hint")
+        video_hint.setWordWrap(True)
+        layout.addWidget(video_hint)
+
+        self.select_building_button = QPushButton("框选锁芯建筑区域")
+        self.select_building_button.clicked.connect(self.select_building_region)
+        layout.addWidget(self.select_building_button)
+
+        video_row_1 = QHBoxLayout()
+        strips_label = QLabel("锁芯分条")
+        strips_label.setObjectName("controlLabel")
+        self.strip_count_spin = QSpinBox()
+        self.strip_count_spin.setRange(4, 32)
+        self.strip_count_spin.setValue(12)
+        self.strip_count_spin.setSuffix(" 条")
+        duration_label = QLabel("时长")
+        duration_label.setObjectName("controlLabel")
+        self.duration_spin = QDoubleSpinBox()
+        self.duration_spin.setRange(3.0, 20.0)
+        self.duration_spin.setSingleStep(0.5)
+        self.duration_spin.setValue(9.0)
+        self.duration_spin.setSuffix(" 秒")
+        video_row_1.addWidget(strips_label)
+        video_row_1.addWidget(self.strip_count_spin)
+        video_row_1.addWidget(duration_label)
+        video_row_1.addWidget(self.duration_spin)
+        layout.addLayout(video_row_1)
+
+        video_row_2 = QHBoxLayout()
+        resolution_label = QLabel("清晰度")
+        resolution_label.setObjectName("controlLabel")
+        self.resolution_combo = QComboBox()
+        self.resolution_combo.addItem("1080p", (1920, 1080))
+        self.resolution_combo.addItem("720p", (1280, 720))
+        border_label = QLabel("黑边")
+        border_label.setObjectName("controlLabel")
+        self.border_spin = QSpinBox()
+        self.border_spin.setRange(1, 10)
+        self.border_spin.setValue(4)
+        self.border_spin.setSuffix(" px")
+        video_row_2.addWidget(resolution_label)
+        video_row_2.addWidget(self.resolution_combo)
+        video_row_2.addWidget(border_label)
+        video_row_2.addWidget(self.border_spin)
+        layout.addLayout(video_row_2)
+
+        self.generate_video_button = QPushButton("生成 MP4 视频")
+        self.generate_video_button.setObjectName("videoAccent")
+        self.generate_video_button.clicked.connect(self.generate_video)
+        layout.addWidget(self.generate_video_button)
+
         layout.addStretch(1)
 
         self.backend_label = QLabel(
@@ -294,9 +391,11 @@ class MainWindow(QMainWindow):
             QPushButton#primary:hover { background: #f8fafc; }
             QPushButton#accent { background: #0284c7; color: white; border: 1px solid #0ea5e9; font-weight: 700; padding: 9px 12px; }
             QPushButton#accent:hover { background: #0395df; }
+            QPushButton#videoAccent { background: #7c3aed; color: white; border: 1px solid #a78bfa; font-weight: 700; padding: 10px 12px; }
+            QPushButton#videoAccent:hover { background: #8b5cf6; }
             QPushButton[viewMode="true"] { padding: 7px 8px; }
             QPushButton[viewMode="true"]:checked { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
-            QComboBox { background: #172033; border: 1px solid #334155; border-radius: 7px; padding: 8px; color: #e2e8f0; }
+            QComboBox, QSpinBox, QDoubleSpinBox { background: #172033; border: 1px solid #334155; border-radius: 7px; padding: 7px; color: #e2e8f0; }
             QComboBox::drop-down { border: none; width: 24px; }
             QComboBox QAbstractItemView { background: #172033; selection-background-color: #075985; color: #e2e8f0; }
             QSlider::groove:horizontal { height: 5px; background: #263449; border-radius: 2px; }
@@ -316,10 +415,23 @@ class MainWindow(QMainWindow):
             self.sens_slider,
             self.feather_slider,
             self.reset_button,
+            self.strip_count_spin,
+            self.duration_spin,
+            self.resolution_combo,
+            self.border_spin,
         ):
             widget.setEnabled(loaded)
         self.export_button.setEnabled(loaded and self.result_alpha is not None)
         self.undo_button.setEnabled(bool(self.history))
+        self.select_building_button.setEnabled(
+            loaded and self.result_alpha is not None
+        )
+        self.generate_video_button.setEnabled(
+            loaded
+            and self.result_alpha is not None
+            and self.selection_role == "building"
+            and self.canvas.selection is not None
+        )
 
     @Slot()
     def open_image(self) -> None:
@@ -338,7 +450,9 @@ class MainWindow(QMainWindow):
             self.result_alpha = None
             self.result_mask = None
             self.history.clear()
+            self.selection_role = "sky"
             self.canvas.set_image(self.rgb)
+            self.canvas.set_selection_label("天空提示区")
             self.file_label.setText(f"{path.name}\n{self.rgb.shape[1]} × {self.rgb.shape[0]} px")
             self.statusBar().showMessage("请在图片上拖动鼠标，框选一块天空")
             self._set_loaded_state(True)
@@ -348,21 +462,41 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _selection_changed(self, selection) -> None:
         if selection is None:
-            self.statusBar().showMessage("框选已清除，请重新框选天空")
+            if self.selection_role == "building":
+                self.statusBar().showMessage("请框住要切成锁芯的建筑天际线区域")
+            else:
+                self.statusBar().showMessage("框选已清除，请重新框选天空")
+            self.generate_video_button.setEnabled(False)
             return
         x1, y1, x2, y2 = selection
-        self.statusBar().showMessage(
-            f"已框选 {x2 - x1} × {y2 - y1} px · 可以开始抠除"
-        )
+        if self.selection_role == "building":
+            self.statusBar().showMessage(
+                f"锁芯区域 {x2 - x1} × {y2 - y1} px · 可以生成视频"
+            )
+            self.generate_video_button.setEnabled(self.result_alpha is not None)
+        else:
+            self.statusBar().showMessage(
+                f"已框选 {x2 - x1} × {y2 - y1} px · 可以开始抠除"
+            )
+            self.generate_video_button.setEnabled(False)
 
     @Slot()
     def process_image(self) -> None:
         if self.rgb is None:
             return
+        if self.selection_role != "sky":
+            self.selection_role = "sky"
+            self.canvas.set_selection_label("天空提示区", clear=True)
+            QMessageBox.information(
+                self,
+                "重新框选天空",
+                "已切换回天空框选模式，请重新框选一块天空后再开始抠除。",
+            )
+            return
         if self.canvas.selection is None:
             QMessageBox.information(self, "先框选天空", "请在照片上拖动鼠标，框选一块天空。")
             return
-        if self._thread is not None:
+        if self._thread is not None or self._video_thread is not None:
             return
 
         if self.result_alpha is not None and self.result_mask is not None:
@@ -386,6 +520,8 @@ class MainWindow(QMainWindow):
         self._worker.failed.connect(self._thread.quit)
         self._thread.finished.connect(self._cleanup_thread)
         self.process_button.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
         self.progress.show()
         self.statusBar().showMessage("正在识别天空，首次运行可能需要几秒…")
         self._thread.start()
@@ -406,6 +542,8 @@ class MainWindow(QMainWindow):
             f"完成 · 已抠除约 {info['removed_percent']:.1f}% 画面，可调整参数后再次处理"
         )
         self.export_button.setEnabled(True)
+        self.select_building_button.setEnabled(True)
+        self.generate_video_button.setEnabled(False)
         self.undo_button.setEnabled(bool(self.history))
 
     @Slot(str)
@@ -433,6 +571,7 @@ class MainWindow(QMainWindow):
         self.result_alpha, self.result_mask = self.history.pop()
         self.canvas.set_result(self.result_alpha, self.result_mask)
         self.export_button.setEnabled(True)
+        self.select_building_button.setEnabled(True)
         self.undo_button.setEnabled(bool(self.history))
         self.statusBar().showMessage("已撤销上一次处理")
 
@@ -445,10 +584,146 @@ class MainWindow(QMainWindow):
         self.result_alpha = None
         self.result_mask = None
         self.canvas.clear_result()
+        self.selection_role = "sky"
+        self.canvas.set_selection_label("天空提示区", clear=True)
         self.canvas.set_view_mode("result")
         self.export_button.setEnabled(False)
+        self.select_building_button.setEnabled(False)
+        self.generate_video_button.setEnabled(False)
         self.undo_button.setEnabled(bool(self.history))
         self.statusBar().showMessage("结果已重置，原图未受影响")
+
+    @Slot()
+    def select_building_region(self) -> None:
+        if self.rgb is None or self.result_alpha is None:
+            QMessageBox.information(
+                self,
+                "先完成天空抠除",
+                "请先框选天空并完成抠除，得到只保留建筑的透明结果。",
+            )
+            return
+        if self._thread is not None or self._video_thread is not None:
+            return
+        self.selection_role = "building"
+        self.canvas.set_view_mode("result")
+        self.canvas.set_selection_label("锁芯建筑区域", clear=True)
+        self.generate_video_button.setEnabled(False)
+        self.statusBar().showMessage(
+            "请框住一段建筑天际线：从大楼屋顶上方框到建筑底部"
+        )
+
+    @Slot()
+    def generate_video(self) -> None:
+        if self.rgb is None or self.result_alpha is None:
+            QMessageBox.information(self, "缺少抠图结果", "请先完成天空抠除。")
+            return
+        if self.selection_role != "building" or self.canvas.selection is None:
+            QMessageBox.information(
+                self,
+                "先框选锁芯区域",
+                "点击“框选锁芯建筑区域”，然后框住一段要切成锁芯的建筑天际线。",
+            )
+            return
+        if self._thread is not None or self._video_thread is not None:
+            return
+
+        x1, y1, x2, y2 = self.canvas.selection
+        if x2 - x1 < 80 or y2 - y1 < 40:
+            QMessageBox.information(
+                self, "框选范围太小", "请框选更完整的一段建筑天际线。"
+            )
+            return
+
+        suggested = (
+            self.current_path.with_name(f"{self.current_path.stem}_钥匙锁芯动画.mp4")
+            if self.current_path
+            else Path("钥匙锁芯动画.mp4")
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出钥匙锁芯视频", str(suggested), "MP4 视频 (*.mp4)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".mp4"):
+            path += ".mp4"
+
+        width, height = self.resolution_combo.currentData()
+        options = VideoOptions(
+            strip_count=self.strip_count_spin.value(),
+            duration=self.duration_spin.value(),
+            fps=30,
+            width=int(width),
+            height=int(height),
+            border=self.border_spin.value(),
+        )
+        self._video_thread = QThread(self)
+        self._video_worker = VideoWorker(
+            self.rgb.copy(),
+            self.result_alpha.copy(),
+            self.canvas.selection,
+            options,
+            path,
+        )
+        self._video_worker.moveToThread(self._video_thread)
+        self._video_thread.started.connect(self._video_worker.run)
+        self._video_worker.progress.connect(self._video_progress)
+        self._video_worker.finished.connect(self._video_finished)
+        self._video_worker.failed.connect(self._video_failed)
+        self._video_worker.finished.connect(self._video_thread.quit)
+        self._video_worker.failed.connect(self._video_thread.quit)
+        self._video_thread.finished.connect(self._cleanup_video_thread)
+
+        self.process_button.setEnabled(False)
+        self.select_building_button.setEnabled(False)
+        self.generate_video_button.setEnabled(False)
+        self.export_button.setEnabled(False)
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        self.progress.show()
+        self.statusBar().showMessage("正在生成视频 0% · 1080p 通常需要十几秒")
+        self._video_thread.start()
+
+    @Slot(int)
+    def _video_progress(self, value: int) -> None:
+        self.progress.setValue(value)
+        self.statusBar().showMessage(f"正在生成视频 {value}%")
+
+    @Slot(str)
+    def _video_finished(self, path: str) -> None:
+        self.statusBar().showMessage(f"视频已生成：{path}")
+        QMessageBox.information(
+            self,
+            "视频生成完成",
+            f"钥匙锁芯动画已保存到：\n{path}",
+        )
+
+    @Slot(str)
+    def _video_failed(self, message: str) -> None:
+        QMessageBox.critical(self, "视频生成失败", message)
+        self.statusBar().showMessage("视频生成失败，请调整锁芯框选区域后重试")
+
+    @Slot()
+    def _cleanup_video_thread(self) -> None:
+        if self._video_worker is not None:
+            self._video_worker.deleteLater()
+        if self._video_thread is not None:
+            self._video_thread.deleteLater()
+        self._video_worker = None
+        self._video_thread = None
+        self.progress.hide()
+        self.progress.setRange(0, 0)
+        loaded = self.rgb is not None
+        has_result = self.result_alpha is not None
+        self.process_button.setEnabled(loaded)
+        self.select_building_button.setEnabled(loaded and has_result)
+        self.generate_video_button.setEnabled(
+            loaded
+            and has_result
+            and self.selection_role == "building"
+            and self.canvas.selection is not None
+        )
+        self.export_button.setEnabled(loaded and has_result)
 
     @Slot()
     def export_image(self) -> None:
@@ -490,6 +765,12 @@ class MainWindow(QMainWindow):
                 break
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._video_thread is not None and self._video_thread.isRunning():
+            QMessageBox.information(
+                self, "正在生成视频", "请等待当前视频生成完成后再关闭。"
+            )
+            event.ignore()
+            return
         if self._thread is not None and self._thread.isRunning():
             QMessageBox.information(self, "正在处理", "请等待当前天空识别完成后再关闭。")
             event.ignore()

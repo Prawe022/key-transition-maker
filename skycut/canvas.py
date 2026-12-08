@@ -33,6 +33,7 @@ class ImageCanvas(QWidget):
         self._mask: np.ndarray | None = None
         self._view_mode: ViewMode = "result"
         self._selection: tuple[int, int, int, int] | None = None
+        self._selection_label = "天空提示区"
         self._drag_start: QPoint | None = None
         self._drag_end: QPoint | None = None
         self._display_rect = QRectF()
@@ -64,6 +65,26 @@ class ImageCanvas(QWidget):
         self._drag_start = None
         self._drag_end = None
         self.selection_changed.emit(None)
+        self.update()
+
+    def set_selection_label(self, label: str, clear: bool = False) -> None:
+        self._selection_label = label
+        if clear:
+            self.clear_selection()
+        else:
+            self.update()
+
+    def set_selection(
+        self,
+        selection: tuple[int, int, int, int] | None,
+        label: str | None = None,
+    ) -> None:
+        if label is not None:
+            self._selection_label = label
+        self._selection = selection
+        self._drag_start = None
+        self._drag_end = None
+        self.selection_changed.emit(selection)
         self.update()
 
     def set_view_mode(self, mode: ViewMode) -> None:
@@ -229,7 +250,7 @@ class ImageCanvas(QWidget):
             painter.setPen(pen)
             painter.drawRect(box)
 
-            label = "天空提示区"
+            label = self._selection_label
             fm = painter.fontMetrics()
             label_rect = QRectF(
                 box.left(),

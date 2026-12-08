@@ -23,4 +23,4 @@ def _prefer_windows_system_icu() -> None:
 
 _prefer_windows_system_icu()
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
