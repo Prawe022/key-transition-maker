@@ -75,9 +75,8 @@ def test_storyboard_has_all_animation_stages() -> None:
     )
     rail_bottom = engine.scene.rail.y + engine.scene.rail.image.shape[0]
     assert engine.scene.pin_rest_y - rail_bottom == engine.scene.rail_clearance
-    assert engine.scene.rail_clearance == round(
-        engine.options.height * engine.RAIL_CLEARANCE_RATIO
-    )
+    assert engine.scene.rail_clearance == engine.scene.key_top_margin
+    assert rail_bottom == engine.scene.key_upper_profile_y[0]
     assert all(frame >= 0 for frame in engine.pin_trigger_frames)
     assert engine.pin_trigger_frames == sorted(
         engine.pin_trigger_frames, reverse=True

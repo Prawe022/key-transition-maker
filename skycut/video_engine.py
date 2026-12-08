@@ -282,8 +282,7 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
-    KEY_TOP_MARGIN_RATIO = 0.018
-    RAIL_CLEARANCE_RATIO = 0.075
+    KEY_TOP_MARGIN_RATIO = 0.040
     HANDLE_HEIGHT_RATIO = 2.05
     HANDLE_MAX_HEIGHT_RATIO = 0.44
     HANDLE_WIDTH_RATIO = 0.23
@@ -632,13 +631,10 @@ class LockKeyVideoEngine:
             roi,
             pin_rest_y,
         )
-        # Rail spacing is intentionally independent from key thickness. The
-        # rail can sit visibly higher while the key itself stays slim.
-        rail_clearance = max(
-            1,
-            round(self.options.height * self.RAIL_CLEARANCE_RATIO),
-        )
-        rail_bottom_y = max(4, pin_rest_y - rail_clearance)
+        # The fixed rail and the straight key top share the exact same level.
+        # This removes the accidental black gap between them.
+        rail_clearance = key_top_margin
+        rail_bottom_y = round(float(key_upper_profile_y[0]))
         rail = self._make_rail(original, roi, rail_bottom_y)
         entry_dx = self.options.width - key.x + round(self.options.width * 0.025)
         element_bbox = (

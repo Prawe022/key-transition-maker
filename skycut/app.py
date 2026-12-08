@@ -67,6 +67,33 @@ from .video_engine import (
 IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
 
 
+def _aspect_preserving_size(
+    image_width: int,
+    image_height: int,
+    short_edge: int,
+) -> tuple[int, int]:
+    """Return an even video size with the source aspect ratio.
+
+    The selected quality controls the shorter side. Landscape images therefore
+    use e.g. 1920-ish x 1080, while portrait images use 1080 x 1920-ish.
+    Even dimensions keep the result compatible with yuv420p MP4 encoding.
+    """
+
+    if image_width <= 0 or image_height <= 0:
+        raise ValueError("原图尺寸无效")
+    short_edge = max(2, int(short_edge))
+    if short_edge % 2:
+        short_edge += 1
+
+    def even(value: float) -> int:
+        rounded = max(2, round(value))
+        return rounded if rounded % 2 == 0 else rounded + 1
+
+    if image_width >= image_height:
+        return even(short_edge * image_width / image_height), short_edge
+    return short_edge, even(short_edge * image_height / image_width)
+
+
 class ProcessWorker(QObject):
     finished = Signal(object, object, object)
     failed = Signal(str)
@@ -547,8 +574,8 @@ class MainWindow(QMainWindow):
         resolution_label = QLabel("清晰度")
         resolution_label.setObjectName("controlLabel")
         self.resolution_combo = QComboBox()
-        self.resolution_combo.addItem("1080p", (1920, 1080))
-        self.resolution_combo.addItem("720p", (1280, 720))
+        self.resolution_combo.addItem("1080p（保持原图比例）", 1080)
+        self.resolution_combo.addItem("720p（保持原图比例）", 720)
         video_row_2.addWidget(resolution_label)
         video_row_2.addWidget(self.resolution_combo, 1)
         layout.addLayout(video_row_2)
@@ -832,12 +859,18 @@ class MainWindow(QMainWindow):
         if x2 - x1 < 30 or y2 - y1 < 30:
             return
         try:
+            source_h, source_w = self.rgb.shape[:2]
+            preview_width, preview_height = _aspect_preserving_size(
+                source_w,
+                source_h,
+                360,
+            )
             options = VideoOptions(
                 strip_count=self.strip_count_spin.value(),
                 duration=self.duration_spin.value(),
                 fps=30,
-                width=640,
-                height=360,
+                width=preview_width,
+                height=preview_height,
                 handle_style=str(self.handle_style_combo.currentData()),
             )
             preview = LockKeyVideoEngine(
@@ -1034,6 +1067,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("正在准备预览，不会生成文件…")
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
+            source_h, source_w = self.rgb.shape[:2]
+            preview_width, preview_height = _aspect_preserving_size(
+                source_w,
+                source_h,
+                540,
+            )
             engine = LockKeyVideoEngine(
                 self.rgb.copy(),
                 self.result_alpha.copy(),
@@ -1042,8 +1081,8 @@ class MainWindow(QMainWindow):
                     strip_count=self.strip_count_spin.value(),
                     duration=self.duration_spin.value(),
                     fps=24,
-                    width=960,
-                    height=540,
+                    width=preview_width,
+                    height=preview_height,
                     handle_style=str(self.handle_style_combo.currentData()),
                 ),
             )
@@ -1093,7 +1132,13 @@ class MainWindow(QMainWindow):
         if not path.lower().endswith(".mp4"):
             path += ".mp4"
 
-        width, height = self.resolution_combo.currentData()
+        source_h, source_w = self.rgb.shape[:2]
+        short_edge = int(self.resolution_combo.currentData())
+        width, height = _aspect_preserving_size(
+            source_w,
+            source_h,
+            short_edge,
+        )
         options = VideoOptions(
             strip_count=self.strip_count_spin.value(),
             duration=self.duration_spin.value(),
@@ -1128,7 +1173,9 @@ class MainWindow(QMainWindow):
         self.video_progress.setValue(0)
         self.video_progress_label.setText("正在保存视频 · 0%")
         self.video_progress_panel.show()
-        self.statusBar().showMessage("正在生成视频 0% · 1080p 通常需要十几秒")
+        self.statusBar().showMessage(
+            f"正在生成视频 0% · {width}×{height} · 保持原图比例"
+        )
         self._video_thread.start()
 
     @Slot(int)
