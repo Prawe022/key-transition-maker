@@ -36,6 +36,8 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     assert AUTO_SKY_SENSITIVITY == 100
     assert AUTO_SKY_FEATHER == 0
     assert window.handle_style_combo.count() == 4
+    assert window.key_width_scale_spin.value() == 100.0
+    assert window.handle_size_scale_spin.value() == 100.0
     assert window.key_shape_preview_label.pixmap() is not None
     assert "锁芯示意图" in window.lock_preview_label.text()
     assert window.preview_video_button.text() == "预览转场效果（不导出）"
@@ -63,6 +65,21 @@ def test_handle_style_ignores_mouse_wheel() -> None:
     window.handle_style_combo.wheelEvent(wheel_event)
     assert window.handle_style_combo.currentIndex() == 0
     wheel_event.ignore.assert_called_once_with()
+    window.close()
+    app.processEvents()
+
+
+def test_key_size_controls_ignore_wheel_and_refresh_preview() -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    key_event = Mock()
+    handle_event = Mock()
+    window.key_width_scale_spin.wheelEvent(key_event)
+    window.handle_size_scale_spin.wheelEvent(handle_event)
+    assert window.key_width_scale_spin.value() == 100.0
+    assert window.handle_size_scale_spin.value() == 100.0
+    key_event.ignore.assert_called_once_with()
+    handle_event.ignore.assert_called_once_with()
     window.close()
     app.processEvents()
 

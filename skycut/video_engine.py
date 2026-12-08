@@ -188,6 +188,8 @@ class VideoOptions:
     width: int = 1920
     height: int = 1080
     handle_style: str = "photo_1"
+    key_width_scale: float = 1.0
+    handle_size_scale: float = 1.0
 
 
 @dataclass
@@ -407,22 +409,41 @@ class LockKeyVideoEngine:
         return float(np.clip(lock_length / max(1, width), 0.01, 1.0))
 
     @classmethod
-    def _handle_width_ratio(cls, lock_width_ratio: float) -> float:
+    def _handle_width_ratio(
+        cls,
+        lock_width_ratio: float,
+        handle_size_scale: float = 1.0,
+    ) -> float:
+        handle_size_scale = float(np.clip(handle_size_scale, 0.5, 2.0))
         return float(
             np.clip(
-                lock_width_ratio * cls.HANDLE_WIDTH_PER_LOCK_RATIO,
-                cls.HANDLE_MIN_WIDTH_RATIO,
-                cls.HANDLE_MAX_WIDTH_RATIO,
+                lock_width_ratio
+                * cls.HANDLE_WIDTH_PER_LOCK_RATIO
+                * handle_size_scale,
+                cls.HANDLE_MIN_WIDTH_RATIO * 0.5,
+                cls.HANDLE_MAX_WIDTH_RATIO * 1.5,
             )
         )
 
     @classmethod
-    def _key_margin_ratio(cls, lock_width_ratio: float) -> float:
-        return float(
+    def _key_margin_ratio(
+        cls,
+        lock_width_ratio: float,
+        key_width_scale: float = 1.0,
+    ) -> float:
+        key_width_scale = float(np.clip(key_width_scale, 0.5, 2.0))
+        automatic_ratio = float(
             np.clip(
                 lock_width_ratio * cls.KEY_MARGIN_PER_LOCK_RATIO,
                 cls.KEY_MARGIN_MIN_RATIO,
                 cls.KEY_MARGIN_MAX_RATIO,
+            )
+        )
+        return float(
+            np.clip(
+                automatic_ratio * key_width_scale,
+                cls.KEY_MARGIN_MIN_RATIO * 0.5,
+                cls.KEY_MARGIN_MAX_RATIO * 2.0,
             )
         )
 
@@ -435,6 +456,7 @@ class LockKeyVideoEngine:
         style: str,
         lock_length: int | None = None,
         lock_width_ratio: float | None = None,
+        handle_size_scale: float | None = None,
     ) -> np.ndarray:
         height, width = shape
         margin = max(4, round(width * 0.018))
@@ -445,9 +467,18 @@ class LockKeyVideoEngine:
             else:
                 lock_width_ratio = self._handle_scale(width, lock_length)
         lock_width_ratio = float(np.clip(lock_width_ratio, 0.01, 1.0))
+        if handle_size_scale is None:
+            handle_size_scale = self.options.handle_size_scale
+        handle_size_scale = float(np.clip(handle_size_scale, 0.5, 2.0))
         head_width = max(
             24,
-            round(width * self._handle_width_ratio(lock_width_ratio)),
+            round(
+                width
+                * self._handle_width_ratio(
+                    lock_width_ratio,
+                    handle_size_scale,
+                )
+            ),
         )
         join_upper_y = int(np.clip(join_upper_y, 4, height - 12))
         join_lower_y = int(
@@ -456,8 +487,12 @@ class LockKeyVideoEngine:
         center_y = round((join_upper_y + join_lower_y) * 0.5)
         _, template = _template_images(style)
         scale = head_width / max(1, template.shape[1])
-        if template.shape[0] * scale > height * self.HANDLE_MAX_HEIGHT_RATIO:
-            scale = (height * self.HANDLE_MAX_HEIGHT_RATIO) / max(
+        max_height_ratio = min(
+            0.92,
+            self.HANDLE_MAX_HEIGHT_RATIO * max(1.0, handle_size_scale),
+        )
+        if template.shape[0] * scale > height * max_height_ratio:
+            scale = (height * max_height_ratio) / max(
                 1,
                 template.shape[0],
             )
@@ -626,7 +661,11 @@ class LockKeyVideoEngine:
         key_top_margin = max(
             1,
             round(
-                height * self._key_margin_ratio(self.lock_width_ratio)
+                height
+                * self._key_margin_ratio(
+                    self.lock_width_ratio,
+                    self.options.key_width_scale,
+                )
             ),
         )
         profile_y = rest_y + depth
@@ -692,6 +731,7 @@ class LockKeyVideoEngine:
             round(float(profile_y[-1])),
             self.options.handle_style,
             lock_width_ratio=self.lock_width_ratio,
+            handle_size_scale=self.options.handle_size_scale,
         )
         key_alpha = np.maximum(shaft_mask, handle_mask)
         key_alpha = cv2.GaussianBlur(key_alpha, (0, 0), sigmaX=0.45)
@@ -1030,27 +1070,21 @@ class LockKeyVideoEngine:
         )
 
     def render_lock_preview(self) -> np.ndarray:
-        """Show how the selected cutout becomes aligned lock pins."""
+        """Show the complete final key and aligned pins for live size tuning."""
         scene = self.scene
         frame = np.zeros_like(scene.original)
         _alpha_over(frame, scene.rail.image, scene.rail.x, scene.rail.y)
         self._draw_pins(frame, 0.0, aligned=True)
-        _, _, x2, _ = scene.roi
-        front_x = min(
-            self.options.width - 2,
-            x2 + round(self.options.width * 0.035),
-        )
-        preview_dx = front_x - scene.key.x
         _alpha_over(
             frame,
             scene.key.image,
-            scene.key.x + preview_dx,
+            scene.key.x,
             scene.key.y,
         )
         cv2.line(
             frame,
             (scene.roi[0], scene.pin_rest_y),
-            (front_x, scene.pin_rest_y),
+            (min(self.options.width - 1, scene.roi[2]), scene.pin_rest_y),
             (56, 189, 248),
             max(1, round(self.options.height / 360)),
             cv2.LINE_AA,

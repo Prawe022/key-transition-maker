@@ -443,3 +443,86 @@ def test_handle_and_key_width_follow_selected_lock_to_photo_width_ratio() -> Non
     )
     assert abs(relative_widths[1] - relative_widths[0]) <= 0.025
     assert abs(relative_heights[1] - relative_heights[0]) <= 0.025
+
+
+def test_user_scales_adjust_key_width_and_handle_independently() -> None:
+    rgb, alpha = synthetic_city()
+    selection = (90, 130, 480, 300)
+
+    def make_engine(
+        key_width_scale: float = 1.0,
+        handle_size_scale: float = 1.0,
+    ) -> LockKeyVideoEngine:
+        return LockKeyVideoEngine(
+            rgb,
+            alpha,
+            selection,
+            VideoOptions(
+                strip_count=8,
+                duration=1.0,
+                fps=5,
+                width=640,
+                height=360,
+                handle_style="photo_4",
+                key_width_scale=key_width_scale,
+                handle_size_scale=handle_size_scale,
+            ),
+        )
+
+    def handle_bbox(engine: LockKeyVideoEngine) -> tuple[int, int]:
+        _, _, x2, _ = engine.scene.roi
+        mask = engine._handle_mask(
+            (engine.options.height, engine.options.width),
+            x2,
+            round(float(engine.scene.key_upper_profile_y[-1])),
+            round(float(engine.scene.key_profile_y[-1])),
+            engine.options.handle_style,
+            lock_width_ratio=engine.scene.lock_width_ratio,
+            handle_size_scale=engine.options.handle_size_scale,
+        )
+        yy, xx = np.where(mask > 96)
+        return int(np.ptp(xx) + 1), int(np.ptp(yy) + 1)
+
+    automatic = make_engine()
+    wide_key = make_engine(key_width_scale=1.5)
+    large_handle = make_engine(handle_size_scale=1.5)
+
+    assert wide_key.scene.key_top_margin == round(
+        wide_key.options.height
+        * wide_key._key_margin_ratio(
+            wide_key.scene.lock_width_ratio,
+            1.5,
+        )
+    )
+    assert wide_key.scene.key_top_margin > automatic.scene.key_top_margin
+    assert large_handle.scene.key_top_margin == automatic.scene.key_top_margin
+
+    automatic_handle = handle_bbox(automatic)
+    wide_key_handle = handle_bbox(wide_key)
+    large_handle_bbox = handle_bbox(large_handle)
+    assert abs(wide_key_handle[0] - automatic_handle[0]) <= 8
+    assert abs(wide_key_handle[1] - automatic_handle[1]) <= 8
+    assert large_handle_bbox[0] > automatic_handle[0] * 1.25
+    assert large_handle_bbox[1] > automatic_handle[1] * 1.25
+
+    x1, _, x2, _ = automatic.scene.roi
+    assert np.array_equal(
+        automatic.scene.key_profile_y,
+        wide_key.scene.key_profile_y,
+    )
+    assert np.array_equal(
+        automatic.scene.key_profile_y,
+        large_handle.scene.key_profile_y,
+    )
+    assert np.array_equal(
+        automatic.scene.key_profile_y,
+        automatic.scene.skyline[x1:x2],
+    )
+    assert not np.array_equal(
+        automatic.render_lock_preview(),
+        wide_key.render_lock_preview(),
+    )
+    assert not np.array_equal(
+        automatic.render_lock_preview(),
+        large_handle.render_lock_preview(),
+    )

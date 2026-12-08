@@ -149,6 +149,13 @@ class ClickOnlyComboBox(QComboBox):
         event.ignore()
 
 
+class WheelSafeDoubleSpinBox(QDoubleSpinBox):
+    """A percentage input that lets the enclosing sidebar handle wheel events."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 class VideoWorker(QObject):
     progress = Signal(int)
     finished = Signal(str)
@@ -440,6 +447,16 @@ class MainWindow(QMainWindow):
         self._update_key_shape_thumbnail()
         self._refresh_lock_preview()
 
+    @Slot()
+    def _geometry_scale_changed(self, *_args) -> None:
+        self._refresh_lock_preview()
+        if self.canvas.selection is not None:
+            self.statusBar().showMessage(
+                "钥匙尺寸预览已更新 · "
+                f"钥匙宽度 {self.key_width_scale_spin.value():.0f}% · "
+                f"柄部大小 {self.handle_size_scale_spin.value():.0f}%"
+            )
+
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
@@ -497,13 +514,6 @@ class MainWindow(QMainWindow):
         self.select_building_button = QPushButton("框选锁芯建筑区域")
         self.select_building_button.clicked.connect(self.select_building_region)
         layout.addWidget(self.select_building_button)
-
-        self.lock_preview_label = QLabel("框选后将在这里显示锁芯示意图")
-        self.lock_preview_label.setObjectName("lockPreview")
-        self.lock_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lock_preview_label.setFixedSize(286, 161)
-        self.lock_preview_label.setWordWrap(True)
-        layout.addWidget(self.lock_preview_label, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         video_row_1 = QHBoxLayout()
         strips_label = QLabel("锁芯分条")
@@ -565,6 +575,61 @@ class MainWindow(QMainWindow):
             alignment=Qt.AlignmentFlag.AlignHCenter,
         )
         self._update_key_shape_thumbnail()
+
+        geometry_hint = QLabel(
+            "尺寸倍率：100% 为按锁芯占原图长度自动计算的结果"
+        )
+        geometry_hint.setObjectName("hint")
+        geometry_hint.setWordWrap(True)
+        layout.addWidget(geometry_hint)
+
+        geometry_row = QHBoxLayout()
+        geometry_row.setContentsMargins(0, 0, 0, 0)
+        geometry_row.setSpacing(5)
+        key_width_label = QLabel("钥匙宽度")
+        key_width_label.setObjectName("controlLabel")
+        self.key_width_scale_spin = WheelSafeDoubleSpinBox()
+        self.key_width_scale_spin.setRange(50.0, 200.0)
+        self.key_width_scale_spin.setDecimals(0)
+        self.key_width_scale_spin.setSingleStep(5.0)
+        self.key_width_scale_spin.setValue(100.0)
+        self.key_width_scale_spin.setSuffix("%")
+        self.key_width_scale_spin.setFixedWidth(72)
+        handle_size_label = QLabel("柄部大小")
+        handle_size_label.setObjectName("controlLabel")
+        self.handle_size_scale_spin = WheelSafeDoubleSpinBox()
+        self.handle_size_scale_spin.setRange(50.0, 200.0)
+        self.handle_size_scale_spin.setDecimals(0)
+        self.handle_size_scale_spin.setSingleStep(5.0)
+        self.handle_size_scale_spin.setValue(100.0)
+        self.handle_size_scale_spin.setSuffix("%")
+        self.handle_size_scale_spin.setFixedWidth(72)
+        geometry_row.addWidget(key_width_label)
+        geometry_row.addWidget(self.key_width_scale_spin)
+        geometry_row.addWidget(handle_size_label)
+        geometry_row.addWidget(self.handle_size_scale_spin)
+        layout.addLayout(geometry_row)
+        self.key_width_scale_spin.valueChanged.connect(
+            self._geometry_scale_changed
+        )
+        self.handle_size_scale_spin.valueChanged.connect(
+            self._geometry_scale_changed
+        )
+
+        live_preview_title = QLabel("钥匙与锁芯实时成品预览")
+        live_preview_title.setObjectName("controlLabel")
+        layout.addWidget(live_preview_title)
+        self.lock_preview_label = QLabel(
+            "框选后将在这里实时显示钥匙成品与锁芯示意图"
+        )
+        self.lock_preview_label.setObjectName("lockPreview")
+        self.lock_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lock_preview_label.setFixedSize(286, 180)
+        self.lock_preview_label.setWordWrap(True)
+        layout.addWidget(
+            self.lock_preview_label,
+            alignment=Qt.AlignmentFlag.AlignHCenter,
+        )
 
         self.preview_video_button = QPushButton("预览转场效果（不导出）")
         self.preview_video_button.setObjectName("previewAccent")
@@ -700,6 +765,8 @@ class MainWindow(QMainWindow):
             self.strip_count_spin,
             self.duration_spin,
             self.handle_style_combo,
+            self.key_width_scale_spin,
+            self.handle_size_scale_spin,
         ):
             widget.setEnabled(loaded)
         self.select_building_button.setEnabled(
@@ -747,7 +814,9 @@ class MainWindow(QMainWindow):
             self.canvas.set_selection_enabled(False)
             self.canvas.set_selection_label("锁芯建筑区域", clear=True)
             self.lock_preview_label.clear()
-            self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
+            self.lock_preview_label.setText(
+                "框选后将在这里实时显示钥匙成品与锁芯示意图"
+            )
             self.file_label.setText(f"{path.name}\n{self.rgb.shape[1]} × {self.rgb.shape[0]} px")
             self.statusBar().showMessage(
                 "正在自动识别并抠除天空 · 灵敏度 100 · 边缘羽化 0"
@@ -766,7 +835,9 @@ class MainWindow(QMainWindow):
         if selection is None:
             self.statusBar().showMessage("请框住要切成锁芯的建筑天际线区域")
             self.lock_preview_label.clear()
-            self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
+            self.lock_preview_label.setText(
+                "框选后将在这里实时显示钥匙成品与锁芯示意图"
+            )
             self.preview_video_button.setEnabled(False)
             self.generate_video_button.setEnabled(False)
             return
@@ -805,6 +876,8 @@ class MainWindow(QMainWindow):
                 width=preview_width,
                 height=preview_height,
                 handle_style=str(self.handle_style_combo.currentData()),
+                key_width_scale=self.key_width_scale_spin.value() / 100.0,
+                handle_size_scale=self.handle_size_scale_spin.value() / 100.0,
             )
             preview = LockKeyVideoEngine(
                 self.rgb,
@@ -827,7 +900,7 @@ class MainWindow(QMainWindow):
             )
             self.lock_preview_label.setPixmap(pixmap)
             self.lock_preview_label.setToolTip(
-                "蓝线表示锁芯初始顶端与钥匙前端的共同水平位置"
+                "这里显示完全插入后的钥匙成品；修改钥匙宽度或柄部大小会立即更新"
             )
         except Exception as exc:
             self.lock_preview_label.clear()
@@ -976,6 +1049,8 @@ class MainWindow(QMainWindow):
                     width=preview_width,
                     height=preview_height,
                     handle_style=str(self.handle_style_combo.currentData()),
+                    key_width_scale=self.key_width_scale_spin.value() / 100.0,
+                    handle_size_scale=self.handle_size_scale_spin.value() / 100.0,
                 ),
             )
         except Exception as exc:
@@ -1037,6 +1112,8 @@ class MainWindow(QMainWindow):
             width=int(width),
             height=int(height),
             handle_style=str(self.handle_style_combo.currentData()),
+            key_width_scale=self.key_width_scale_spin.value() / 100.0,
+            handle_size_scale=self.handle_size_scale_spin.value() / 100.0,
         )
         self._video_thread = QThread(self)
         self._video_worker = VideoWorker(
