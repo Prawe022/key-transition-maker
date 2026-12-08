@@ -7,7 +7,16 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageOps
-from PySide6.QtCore import QObject, QProcess, QThread, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import (
+    QObject,
+    QProcess,
+    QThread,
+    QTimer,
+    Qt,
+    QUrl,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -27,6 +36,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
     QDoubleSpinBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -117,6 +127,125 @@ class VideoWorker(QObject):
             self.finished.emit(str(output))
         except Exception as exc:
             self.failed.emit(f"{exc}\n\n{traceback.format_exc(limit=3)}")
+
+
+class VideoPreviewDialog(QDialog):
+    """Play the transition directly from rendered frames without exporting."""
+
+    def __init__(
+        self,
+        engine: LockKeyVideoEngine,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.engine = engine
+        self.fps = max(1, int(engine.options.fps))
+        self.frame_count = max(
+            2,
+            round(engine.options.duration * self.fps),
+        )
+        self.frame_index = 0
+        self.setWindowTitle("预览转场效果 · 不会导出文件")
+        self.resize(980, 640)
+        self.setMinimumSize(720, 480)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
+
+        self.preview_label = QLabel()
+        self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_label.setMinimumSize(640, 360)
+        self.preview_label.setStyleSheet(
+            "background:#000; border:1px solid #334155; border-radius:8px;"
+        )
+        layout.addWidget(self.preview_label, 1)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(10)
+        self.play_button = QPushButton("暂停")
+        self.play_button.setFixedWidth(88)
+        self.play_button.clicked.connect(self._toggle_playback)
+        controls.addWidget(self.play_button)
+
+        self.timeline = QSlider(Qt.Orientation.Horizontal)
+        self.timeline.setRange(0, self.frame_count - 1)
+        self.timeline.valueChanged.connect(self._seek)
+        controls.addWidget(self.timeline, 1)
+
+        self.time_label = QLabel()
+        self.time_label.setFixedWidth(105)
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight)
+        controls.addWidget(self.time_label)
+
+        close_button = QPushButton("关闭预览")
+        close_button.clicked.connect(self.accept)
+        controls.addWidget(close_button)
+        layout.addLayout(controls)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(max(16, round(1000 / self.fps)))
+        self.timer.timeout.connect(self._next_frame)
+        self._show_frame(0)
+        self.timer.start()
+
+    def _show_frame(self, frame_index: int) -> None:
+        self.frame_index = int(np.clip(frame_index, 0, self.frame_count - 1))
+        timestamp = self.frame_index / self.fps
+        rgb = self.engine.render_frame(timestamp)
+        image = QImage(
+            rgb.data,
+            rgb.shape[1],
+            rgb.shape[0],
+            rgb.strides[0],
+            QImage.Format.Format_RGB888,
+        ).copy()
+        pixmap = QPixmap.fromImage(image).scaled(
+            self.preview_label.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.preview_label.setPixmap(pixmap)
+        self.timeline.blockSignals(True)
+        self.timeline.setValue(self.frame_index)
+        self.timeline.blockSignals(False)
+        self.time_label.setText(
+            f"{timestamp:.1f} / {self.engine.options.duration:.1f} 秒"
+        )
+
+    @Slot()
+    def _next_frame(self) -> None:
+        if self.frame_index >= self.frame_count - 1:
+            self.timer.stop()
+            self.play_button.setText("重新播放")
+            return
+        self._show_frame(self.frame_index + 1)
+
+    @Slot()
+    def _toggle_playback(self) -> None:
+        if self.timer.isActive():
+            self.timer.stop()
+            self.play_button.setText("继续")
+            return
+        if self.frame_index >= self.frame_count - 1:
+            self._show_frame(0)
+        self.timer.start()
+        self.play_button.setText("暂停")
+
+    @Slot(int)
+    def _seek(self, frame_index: int) -> None:
+        self.timer.stop()
+        self.play_button.setText("继续")
+        self._show_frame(frame_index)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "preview_label") and hasattr(self, "frame_index"):
+            self._show_frame(self.frame_index)
+
+    def closeEvent(self, event) -> None:
+        self.timer.stop()
+        super().closeEvent(event)
 
 
 class MainWindow(QMainWindow):
@@ -464,6 +593,11 @@ class MainWindow(QMainWindow):
         )
         self._update_key_shape_thumbnail()
 
+        self.preview_video_button = QPushButton("预览转场效果（不导出）")
+        self.preview_video_button.setObjectName("previewAccent")
+        self.preview_video_button.clicked.connect(self.preview_video)
+        layout.addWidget(self.preview_video_button)
+
         self.generate_video_button = QPushButton("生成 MP4 视频")
         self.generate_video_button.setObjectName("videoAccent")
         self.generate_video_button.clicked.connect(self.generate_video)
@@ -580,6 +714,8 @@ class MainWindow(QMainWindow):
             QPushButton#accent:hover { background: #0395df; }
             QPushButton#videoAccent { background: #7c3aed; color: white; border: 1px solid #a78bfa; font-weight: 700; padding: 10px 12px; }
             QPushButton#videoAccent:hover { background: #8b5cf6; }
+            QPushButton#previewAccent { background: #0f3b4f; color: #bae6fd; border: 1px solid #0ea5e9; font-weight: 650; padding: 9px 12px; }
+            QPushButton#previewAccent:hover { background: #164e63; }
             QPushButton#restore { background: #3a1f27; color: #fecdd3; border-color: #7f1d1d; }
             QPushButton#restore:hover { background: #4c2029; border-color: #be123c; }
             QPushButton#social { text-align: left; color: #cbd5e1; padding: 7px 10px; }
@@ -618,12 +754,14 @@ class MainWindow(QMainWindow):
         self.select_building_button.setEnabled(
             loaded and self.result_alpha is not None
         )
-        self.generate_video_button.setEnabled(
+        can_make_video = (
             loaded
             and self.result_alpha is not None
             and self.selection_role == "building"
             and self.canvas.selection is not None
         )
+        self.preview_video_button.setEnabled(can_make_video)
+        self.generate_video_button.setEnabled(can_make_video)
 
     @Slot()
     def open_image(self) -> None:
@@ -662,6 +800,7 @@ class MainWindow(QMainWindow):
                 self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
             else:
                 self.statusBar().showMessage("框选已清除，请重新框选天空")
+            self.preview_video_button.setEnabled(False)
             self.generate_video_button.setEnabled(False)
             return
         x1, y1, x2, y2 = selection
@@ -669,12 +808,15 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"锁芯区域 {x2 - x1} × {y2 - y1} px · 可以生成视频"
             )
-            self.generate_video_button.setEnabled(self.result_alpha is not None)
+            has_result = self.result_alpha is not None
+            self.preview_video_button.setEnabled(has_result)
+            self.generate_video_button.setEnabled(has_result)
             self._refresh_lock_preview()
         else:
             self.statusBar().showMessage(
                 f"已框选 {x2 - x1} × {y2 - y1} px · 可以开始抠除"
             )
+            self.preview_video_button.setEnabled(False)
             self.generate_video_button.setEnabled(False)
 
     @Slot()
@@ -789,6 +931,7 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(True)
         self.select_building_button.setEnabled(True)
         self.reset_button.setEnabled(True)
+        self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
         self.undo_button.setEnabled(bool(self.history))
 
@@ -837,6 +980,7 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(False)
         self.select_building_button.setEnabled(False)
         self.reset_button.setEnabled(False)
+        self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
         self.lock_preview_label.clear()
         self.lock_preview_label.setText("框选后将在这里显示锁芯示意图")
@@ -857,10 +1001,62 @@ class MainWindow(QMainWindow):
         self.selection_role = "building"
         self.canvas.set_view_mode("result")
         self.canvas.set_selection_label("锁芯建筑区域", clear=True)
+        self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
         self.statusBar().showMessage(
             "请框住一段建筑天际线：从大楼屋顶上方框到建筑底部"
         )
+
+    @Slot()
+    def preview_video(self) -> None:
+        if self.rgb is None or self.result_alpha is None:
+            QMessageBox.information(self, "缺少抠图结果", "请先完成天空抠除。")
+            return
+        if self.selection_role != "building" or self.canvas.selection is None:
+            QMessageBox.information(
+                self,
+                "先框选锁芯区域",
+                "点击“框选锁芯建筑区域”，然后框住一段要切成锁芯的建筑天际线。",
+            )
+            return
+        if self._thread is not None or self._video_thread is not None:
+            return
+
+        x1, y1, x2, y2 = self.canvas.selection
+        if x2 - x1 < 80 or y2 - y1 < 40:
+            QMessageBox.information(
+                self,
+                "框选范围太小",
+                "请框选更完整的一段建筑天际线。",
+            )
+            return
+
+        self.statusBar().showMessage("正在准备预览，不会生成文件…")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            engine = LockKeyVideoEngine(
+                self.rgb.copy(),
+                self.result_alpha.copy(),
+                self.canvas.selection,
+                VideoOptions(
+                    strip_count=self.strip_count_spin.value(),
+                    duration=self.duration_spin.value(),
+                    fps=24,
+                    width=960,
+                    height=540,
+                    handle_style=str(self.handle_style_combo.currentData()),
+                ),
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "无法生成预览", str(exc))
+            self.statusBar().showMessage("预览生成失败，请调整锁芯框选区域")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        dialog = VideoPreviewDialog(engine, self)
+        dialog.exec()
+        self.statusBar().showMessage("预览已关闭 · 可以继续调整或生成 MP4")
 
     @Slot()
     def generate_video(self) -> None:
@@ -925,6 +1121,7 @@ class MainWindow(QMainWindow):
 
         self.process_button.setEnabled(False)
         self.select_building_button.setEnabled(False)
+        self.preview_video_button.setEnabled(False)
         self.generate_video_button.setEnabled(False)
         self.export_button.setEnabled(False)
         self.video_progress.setRange(0, 100)
@@ -977,12 +1174,14 @@ class MainWindow(QMainWindow):
         has_result = self.result_alpha is not None
         self.process_button.setEnabled(loaded)
         self.select_building_button.setEnabled(loaded and has_result)
-        self.generate_video_button.setEnabled(
+        can_make_video = (
             loaded
             and has_result
             and self.selection_role == "building"
             and self.canvas.selection is not None
         )
+        self.preview_video_button.setEnabled(can_make_video)
+        self.generate_video_button.setEnabled(can_make_video)
         self.export_button.setEnabled(loaded and has_result)
         self.reset_button.setEnabled(loaded and has_result)
 

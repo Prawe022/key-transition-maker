@@ -64,7 +64,6 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert np.mean(frames[0]) < np.mean(rgb)
     assert np.array_equal(frames[-1], rgb)
     assert not np.array_equal(frames[3], frames[4])
-    assert engine.scene.key_profile_y[0] == engine.scene.pin_rest_y
     assert 0.30 * 360 < engine.scene.key.image.shape[0] < 0.50 * 360
     assert all(frame >= 0 for frame in engine.pin_trigger_frames)
     assert engine.pin_trigger_frames == sorted(
@@ -88,6 +87,44 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert insertion_start > engine._entry_times()[0]
     assert impact_start == engine._entry_times()[1]
     assert reveal_start > impact_start
+
+    source_tops = np.array(
+        [pin.source_top for pin in engine.scene.pins],
+        dtype=np.float32,
+    )
+    profile_targets = np.array(
+        [
+            engine.scene.key_profile_y[
+                pin.contact_x - engine.scene.roi[0]
+            ]
+            for pin in engine.scene.pins
+        ],
+        dtype=np.float32,
+    )
+    assert np.array_equal(profile_targets, source_tops)
+
+    last_mechanism_frame = round(
+        (engine._entry_times()[1] - 1 / engine.options.fps)
+        * engine.options.fps
+    )
+    assert np.max(
+        np.abs(
+            engine.pin_positions[last_mechanism_frame] - source_tops
+        )
+    ) < 0.51
+
+    key = engine.scene.key
+    original_key_pixels = engine.scene.original[
+        key.y : key.y + key.image.shape[0],
+        key.x : key.x + key.image.shape[1],
+    ]
+    assert np.array_equal(key.image[..., :3], original_key_pixels)
+    for pin in engine.scene.pins:
+        original_pin_pixels = engine.scene.original[
+            pin.source_top : pin.source_top + pin.image.shape[0],
+            pin.x : pin.x + pin.image.shape[1],
+        ]
+        assert np.array_equal(pin.image[..., :3], original_pin_pixels)
 
 
 def test_small_mp4_can_be_encoded(tmp_path: Path) -> None:

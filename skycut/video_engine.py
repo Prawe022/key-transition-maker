@@ -367,22 +367,24 @@ class LockKeyVideoEngine:
         self,
         skyline: np.ndarray,
         roi: tuple[int, int, int, int],
+        pins: list[PinAsset],
     ) -> np.ndarray:
-        x1, y1, x2, y2 = roi
-        source = skyline[x1:x2].astype(np.float32)
-        low, high = np.percentile(source, [3.0, 97.0])
-        span = max(8.0, float(high - low))
-        max_depth = min(
-            self.options.height * 0.105,
-            (y2 - y1) * 0.46,
+        x1, y1, x2, _ = roi
+        depth = np.maximum(
+            0.0,
+            skyline[x1:x2].astype(np.float32) - float(y1),
         )
-        depth = np.clip((source - low) / span, 0.0, 1.0) * max_depth
 
-        # A mechanical leading tip begins exactly on the shared pin alignment
-        # line, then eases into the image-derived skyline profile.
-        tip_width = int(np.clip(round((x2 - x1) * 0.035), 12, 48))
-        tip_target = float(depth[min(tip_width, depth.size - 1)])
-        depth[:tip_width] = np.linspace(0.0, tip_target, tip_width)
+        # Each lock strip is cropped from its exact original top coordinate.
+        # Make the matching key tooth constant across that strip so the pin is
+        # driven back to the same source_top when the key reaches dx == 0.
+        for pin in pins:
+            local_x1 = int(np.clip(pin.x - x1, 0, depth.size))
+            local_x2 = int(
+                np.clip(pin.x + pin.image.shape[1] - x1, 0, depth.size)
+            )
+            if local_x2 > local_x1:
+                depth[local_x1:local_x2] = float(pin.source_top - y1)
         return np.ascontiguousarray(depth, dtype=np.float32)
 
     def _handle_mask(
@@ -477,7 +479,6 @@ class LockKeyVideoEngine:
     def _make_key(
         self,
         original: np.ndarray,
-        skyline: np.ndarray,
         depth: np.ndarray,
         roi: tuple[int, int, int, int],
         rest_y: int,
@@ -517,21 +518,10 @@ class LockKeyVideoEngine:
         key_alpha = np.maximum(shaft_mask, handle_mask)
         key_alpha = cv2.GaussianBlur(key_alpha, (0, 0), sigmaX=0.45)
 
+        # Keep the exact pixels from their final coordinates. The whole key
+        # patch moves during insertion, then dx == 0 places every pixel back at
+        # its original image location for a jump-free reveal.
         key_rgb = original.copy()
-        for local_x, global_x in enumerate(range(x1, x2)):
-            top = upper_y
-            bottom = int(round(profile_y[local_x]))
-            if bottom < top:
-                continue
-            source_bottom = int(np.clip(round(skyline[global_x]) - 2, 0, height - 1))
-            wanted = bottom - top + 1
-            source_top = max(0, source_bottom - wanted + 1)
-            column = original[source_top : source_bottom + 1, global_x : global_x + 1]
-            if column.size == 0:
-                continue
-            if column.shape[0] != wanted:
-                column = cv2.resize(column, (1, wanted), interpolation=cv2.INTER_LINEAR)
-            key_rgb[top : bottom + 1, global_x] = column[:, 0]
 
         full = np.dstack((key_rgb, key_alpha.astype(np.uint8)))
         image, (bx, by) = _crop_rgba(full)
@@ -595,12 +585,10 @@ class LockKeyVideoEngine:
         skyline = self._skyline_profile(keep_alpha, roi)
         x1, y1, x2, y2 = roi
         pin_rest_y = y1
-        depth = self._key_depth_profile(skyline, roi)
-        key, key_profile_y = self._make_key(
-            original, skyline, depth, roi, pin_rest_y
-        )
-        rail = self._make_rail(original, roi)
         pins = self._make_pins(original, keep_alpha, roi)
+        depth = self._key_depth_profile(skyline, roi, pins)
+        key, key_profile_y = self._make_key(original, depth, roi, pin_rest_y)
+        rail = self._make_rail(original, roi)
         entry_dx = self.options.width - key.x + round(self.options.width * 0.025)
         element_bbox = (
             min(key.x, rail.x, x1),
@@ -610,6 +598,7 @@ class LockKeyVideoEngine:
                 key.y + key.image.shape[0],
                 rail.y + rail.image.shape[0],
                 pin_rest_y + max(pin.image.shape[0] for pin in pins),
+                y2,
             ),
         )
         return PreparedScene(
@@ -665,11 +654,14 @@ class LockKeyVideoEngine:
         velocity_y = np.zeros(pin_count, dtype=np.float64)
         trigger_frames = [-1] * pin_count
         dt = 1.0 / fps
-        previous_left = scene.key.x + self._key_dx_at_time(0.0)
+        # The cropped RGBA patch can extend a pixel beyond the ROI because of
+        # antialiasing. Physics must use the true profile origin (roi.x1), not
+        # the cropped patch origin, or the final pin/profile mapping is shifted.
+        previous_left = scene.roi[0] + self._key_dx_at_time(0.0)
 
         for frame_index in range(frame_count):
             time_seconds = frame_index * dt
-            current_left = scene.key.x + self._key_dx_at_time(time_seconds)
+            current_left = scene.roi[0] + self._key_dx_at_time(time_seconds)
             key_velocity_x = (current_left - previous_left) / dt
             sub_dt = dt / self.PHYSICS_SUBSTEPS
 

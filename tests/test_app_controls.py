@@ -20,6 +20,7 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     assert window.handle_style_combo.count() == 4
     assert window.key_shape_preview_label.pixmap() is not None
     assert "锁芯示意图" in window.lock_preview_label.text()
+    assert window.preview_video_button.text() == "预览转场效果（不导出）"
     assert window.video_progress_panel.parentWidget() is window.canvas.parentWidget()
     assert window.video_progress_panel.isHidden()
     with patch(
