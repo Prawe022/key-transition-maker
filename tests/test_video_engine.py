@@ -65,12 +65,29 @@ def test_storyboard_has_all_animation_stages() -> None:
     assert np.array_equal(frames[-1], rgb)
     assert not np.array_equal(frames[3], frames[4])
     assert engine.scene.key_profile_y[0] == engine.scene.pin_rest_y
-    assert engine.scene.key.image.shape[0] < 0.30 * 360
+    assert 0.30 * 360 < engine.scene.key.image.shape[0] < 0.50 * 360
     assert all(frame >= 0 for frame in engine.pin_trigger_frames)
     assert engine.pin_trigger_frames == sorted(
         engine.pin_trigger_frames, reverse=True
     )
     assert float(np.ptp(engine.pin_positions, axis=0).max()) > 10.0
+    rightmost_index = max(
+        range(len(engine.scene.pins)),
+        key=lambda index: engine.scene.pins[index].contact_x,
+    )
+    visible_motion = np.flatnonzero(
+        np.abs(
+            engine.pin_positions[:, rightmost_index]
+            - engine.scene.pin_rest_y
+        )
+        >= 0.5
+    )
+    assert visible_motion.size
+    insertion_start, impact_start, reveal_start = engine._audio_times()
+    assert insertion_start == visible_motion[0] / engine.options.fps
+    assert insertion_start > engine._entry_times()[0]
+    assert impact_start == engine._entry_times()[1]
+    assert reveal_start > impact_start
 
 
 def test_small_mp4_can_be_encoded(tmp_path: Path) -> None:
@@ -135,4 +152,24 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
         opaque = key[..., 3] > 160
         assert np.all(np.any(key[..., :3][opaque] > 0, axis=1))
         alpha_sums.append(int(key[..., 3].sum()))
+
+        _, _, roi_right, _ = engine.scene.roi
+        upper_y = engine.scene.pin_rest_y - max(
+            22, round(engine.options.height * 0.043)
+        )
+        max_depth = float(
+            engine.scene.key_profile_y.max()
+            - engine.scene.pin_rest_y
+        )
+        handle = engine._handle_mask(
+            (engine.options.height, engine.options.width),
+            roi_right,
+            engine.scene.pin_rest_y,
+            upper_y,
+            max_depth,
+            style,
+        )
+        yy = np.flatnonzero(np.any(handle > 96, axis=1))
+        blade_height = engine.scene.pin_rest_y + round(max_depth) - upper_y
+        assert yy[-1] - yy[0] >= blade_height * 1.55
     assert len(set(alpha_sums)) == 4

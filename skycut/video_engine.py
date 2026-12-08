@@ -278,6 +278,9 @@ class LockKeyVideoEngine:
     GRAVITY = 35.0
     RESTITUTION = 0.04
     PHYSICS_SUBSTEPS = 5
+    HANDLE_HEIGHT_RATIO = 2.05
+    HANDLE_MAX_HEIGHT_RATIO = 0.44
+    HANDLE_WIDTH_RATIO = 0.23
 
     def __init__(
         self,
@@ -382,8 +385,8 @@ class LockKeyVideoEngine:
         depth[:tip_width] = np.linspace(0.0, tip_target, tip_width)
         return np.ascontiguousarray(depth, dtype=np.float32)
 
-    @staticmethod
     def _handle_mask(
+        self,
         shape: tuple[int, int],
         x2: int,
         rest_y: int,
@@ -396,15 +399,16 @@ class LockKeyVideoEngine:
         overlap = max(12, round(width * 0.012))
         head_start = max(0, x2 - overlap)
         available = width - margin - head_start
-        preferred = max(150, round(width * 0.16))
-        head_width = int(np.clip(preferred, 110, max(110, available)))
+        preferred = max(190, round(width * self.HANDLE_WIDTH_RATIO))
+        head_width = int(np.clip(preferred, 150, max(150, available)))
         lower_y = rest_y + round(max_depth)
         center_y = round((upper_y + lower_y) * 0.5)
+        blade_height = max(1, lower_y - upper_y)
         target_height = int(
             np.clip(
-                round((lower_y - upper_y) * 1.28),
-                70,
-                round(height * 0.29),
+                round(blade_height * self.HANDLE_HEIGHT_RATIO),
+                110,
+                round(height * self.HANDLE_MAX_HEIGHT_RATIO),
             )
         )
         _, template = _template_images(style)
@@ -691,6 +695,38 @@ class LockKeyVideoEngine:
             previous_left = current_left
         return positions, trigger_frames
 
+    def _audio_times(self) -> tuple[float, float, float]:
+        """Return audible insertion, impact and reveal start times.
+
+        The insertion loop starts on the first frame where the rightmost pin is
+        visibly displaced, rather than when the still-offscreen key begins its
+        travel.
+        """
+        entry_start, entry_end, _ = self._entry_times()
+        fps = max(1, int(self.options.fps))
+        rightmost_index = max(
+            range(len(self.scene.pins)),
+            key=lambda index: self.scene.pins[index].contact_x,
+        )
+        displacement = np.abs(
+            self.pin_positions[:, rightmost_index] - self.scene.pin_rest_y
+        )
+        moving = np.flatnonzero(displacement >= 0.5)
+        if moving.size:
+            insertion_start = float(moving[0]) / fps
+        else:
+            trigger = self.pin_trigger_frames[rightmost_index]
+            insertion_start = (
+                float(trigger) / fps if trigger >= 0 else float(entry_start)
+            )
+        insertion_start = float(
+            np.clip(insertion_start, entry_start, max(entry_start, entry_end - 1 / fps))
+        )
+        return insertion_start, entry_end, min(
+            max(1.0, float(self.options.duration)),
+            entry_end + 0.06,
+        )
+
     def _pin_y_at_time(self, pin_index: int, time_seconds: float) -> int:
         frame = int(
             np.clip(
@@ -839,11 +875,11 @@ class LockKeyVideoEngine:
                 raise RuntimeError(f"缺少内置音效：{audio_path.name}")
 
         duration = max(1.0, float(self.options.duration))
-        entry_start, entry_end, _ = self._entry_times()
-        insert_duration = max(0.1, entry_end - entry_start)
-        insert_delay = max(0, round(entry_start * 1000))
-        impact_delay = max(0, round(entry_end * 1000))
-        reveal_delay = max(0, round((entry_end + 0.06) * 1000))
+        insertion_start, impact_start, reveal_start = self._audio_times()
+        insert_duration = max(0.1, impact_start - insertion_start)
+        insert_delay = max(0, round(insertion_start * 1000))
+        impact_delay = max(0, round(impact_start * 1000))
+        reveal_delay = max(0, round(reveal_start * 1000))
         fade_out_start = max(0.0, insert_duration - 0.10)
         audio_filter = (
             f"[1:a]atrim=start=0:duration={insert_duration:.4f},"
