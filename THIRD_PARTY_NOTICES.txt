@@ -13,3 +13,28 @@ This application also redistributes runtime components from PySide6 (LGPLv3),
 ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy (BSD-3-Clause), and Pillow
 (HPND). Their copyright and license files are included by the packaging tools
 where supplied by the respective Python packages.
+
+Audio/video muxing
+-------------------
+imageio-ffmpeg 0.6.0 is distributed under the BSD 2-Clause License.
+Copyright (c) 2019-2025, imageio. All rights reserved.
+Source: https://github.com/imageio/imageio-ffmpeg
+
+This application invokes the separately bundled FFmpeg executable to mux the
+user-provided sound effects into the generated MP4. The bundled Gyan.dev
+essentials build identifies itself as FFmpeg 7.1 and GPLv3.
+FFmpeg source and license information:
+https://ffmpeg.org/
+https://www.gyan.dev/ffmpeg/builds/
+https://www.gnu.org/licenses/gpl-3.0.html
+
+BSD 2-Clause conditions for imageio-ffmpeg:
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that source redistributions retain the
+copyright notice, conditions and disclaimer, and binary redistributions
+reproduce them in the documentation or other materials.
+
+THE SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS",
+WITHOUT WARRANTIES OF ANY KIND. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM
+USE OF THE SOFTWARE.

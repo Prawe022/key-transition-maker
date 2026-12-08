@@ -36,7 +36,7 @@ def self_test() -> int:
             fps=5,
             width=320,
             height=180,
-            handle_style="classic",
+            handle_style="photo_1",
         ),
     )
     video_frame = video_engine.render_frame(0.8)

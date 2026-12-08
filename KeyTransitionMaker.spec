@@ -1,17 +1,22 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
 project = Path(SPEC).resolve().parent
 
 datas = [
     (str(project / "models" / "skyseg_fp16.onnx"), "models"),
     (str(project / "assets" / "app.ico"), "assets"),
+    (str(project / "assets" / "audio"), "assets/audio"),
+    (str(project / "assets" / "key_shapes"), "assets/key_shapes"),
     (str(project / "THIRD_PARTY_NOTICES.txt"), "."),
     (str(project / "MODEL_LICENSE.txt"), "."),
 ]
+datas += collect_data_files("imageio_ffmpeg", includes=["binaries/*"])
 
 hiddenimports = [
     "onnxruntime.capi._pybind_state",
+    "imageio_ffmpeg",
 ]
 
 a = Analysis(

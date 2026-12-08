@@ -2,16 +2,182 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
 import cv2
+import imageio_ffmpeg
 import numpy as np
 
 
 ProgressCallback = Callable[[int], None]
+
+KEY_TEMPLATES = (
+    ("photo_1", "圆环长柄", "key_01.png"),
+    ("photo_2", "六角宽柄", "key_02.png"),
+    ("photo_3", "花形钥匙柄", "key_03.png"),
+    ("photo_4", "圆角方柄", "key_04.png"),
+)
+
+
+def _resource_path(relative: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    return base / relative
+
+
+def _read_gray(path: Path) -> np.ndarray:
+    data = np.fromfile(path, dtype=np.uint8)
+    image = cv2.imdecode(data, cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise RuntimeError(f"无法读取钥匙模板：{path.name}")
+    return image
+
+
+def _vertical_span(binary: np.ndarray) -> float:
+    spans: list[int] = []
+    for column in range(binary.shape[1]):
+        yy = np.flatnonzero(binary[:, column])
+        if yy.size >= 2:
+            spans.append(int(yy[-1] - yy[0]))
+    return float(np.percentile(spans, 90)) if spans else 0.0
+
+
+@lru_cache(maxsize=8)
+def _template_images(style: str) -> tuple[np.ndarray, np.ndarray]:
+    mapping = {key: filename for key, _, filename in KEY_TEMPLATES}
+    filename = mapping.get(style, KEY_TEMPLATES[0][2])
+    gray = _read_gray(_resource_path(f"assets/key_shapes/{filename}"))
+    dark = gray < 110
+    yy, xx = np.where(dark)
+    if xx.size == 0:
+        raise RuntimeError(f"钥匙模板没有可识别轮廓：{filename}")
+    margin = 6
+    x1, x2 = max(0, int(xx.min()) - margin), min(gray.shape[1], int(xx.max()) + margin + 1)
+    y1, y2 = max(0, int(yy.min()) - margin), min(gray.shape[0], int(yy.max()) + margin + 1)
+    oriented = gray[y1:y2, x1:x2]
+    oriented_dark = oriented < 110
+    third = max(1, oriented.shape[1] // 3)
+    if _vertical_span(oriented_dark[:, :third]) > _vertical_span(
+        oriented_dark[:, -third:]
+    ):
+        oriented = cv2.flip(oriented, 1)
+        oriented_dark = cv2.flip(oriented_dark.astype(np.uint8), 1).astype(bool)
+
+    # The supplied pictures show full keys. The animation already derives the
+    # shaft and teeth from the skyline, so only the large handle end is used.
+    crop_x = round(oriented.shape[1] * 0.50)
+    handle_gray = oriented[:, crop_x:]
+    handle_dark = handle_gray < 110
+    hy, hx = np.where(handle_dark)
+    if hx.size == 0:
+        raise RuntimeError(f"钥匙柄模板为空：{filename}")
+    handle_gray = handle_gray[
+        max(0, int(hy.min()) - 4) : min(handle_gray.shape[0], int(hy.max()) + 5),
+        max(0, int(hx.min()) - 2) : min(handle_gray.shape[1], int(hx.max()) + 3),
+    ]
+    barrier = (handle_gray < 145).astype(np.uint8)
+    barrier = cv2.dilate(
+        barrier,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        iterations=1,
+    )
+
+    # Close the open neck at the crop boundary, then retain the largest white
+    # region enclosed by the supplied outline. Smaller enclosed regions remain
+    # transparent and therefore become the handle holes.
+    near_left = barrier[:, : max(3, round(barrier.shape[1] * 0.06))]
+    by, _ = np.where(near_left > 0)
+    if by.size >= 2:
+        cv2.line(
+            barrier,
+            (0, int(by.min())),
+            (0, int(by.max())),
+            1,
+            thickness=3,
+        )
+    barrier = cv2.morphologyEx(
+        barrier,
+        cv2.MORPH_CLOSE,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+        iterations=2,
+    )
+    contours, _ = cv2.findContours(
+        barrier, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
+    )
+    if not contours:
+        raise RuntimeError(f"钥匙柄轮廓未闭合：{filename}")
+    contour_areas = np.array([cv2.contourArea(contour) for contour in contours])
+    outer_index = int(np.argmax(contour_areas))
+    outer = contours[outer_index]
+    outer_area = max(1.0, float(contour_areas[outer_index]))
+    mask = np.zeros_like(barrier, dtype=np.uint8)
+    cv2.fillPoly(mask, [outer], 255)
+
+    # Preserve circular and decorative holes drawn inside the supplied handle.
+    for index, contour in enumerate(contours):
+        area = float(contour_areas[index])
+        if index == outer_index or area < outer_area * 0.008 or area > outer_area * 0.60:
+            continue
+        moments = cv2.moments(contour)
+        if abs(moments["m00"]) < 1e-6:
+            continue
+        center = (
+            moments["m10"] / moments["m00"],
+            moments["m01"] / moments["m00"],
+        )
+        if cv2.pointPolygonTest(outer, center, False) > 0:
+            cv2.fillPoly(mask, [contour], 0)
+    my, mx = np.where(mask > 0)
+    mask = np.ascontiguousarray(
+        mask[int(my.min()) : int(my.max()) + 1, int(mx.min()) : int(mx.max()) + 1]
+    )
+    if style == "photo_3":
+        cv2.ellipse(
+            mask,
+            (mask.shape[1] // 2, mask.shape[0] // 2),
+            (
+                max(5, round(mask.shape[1] * 0.23)),
+                max(5, round(mask.shape[0] * 0.21)),
+            ),
+            0,
+            0,
+            360,
+            0,
+            thickness=-1,
+        )
+    return np.ascontiguousarray(oriented), mask
+
+
+def key_shape_thumbnail(
+    style: str,
+    width: int = 286,
+    height: int = 82,
+) -> np.ndarray:
+    """Return a compact browser thumbnail based on the supplied outline photo."""
+    _, mask = _template_images(style)
+    scale = min((width - 24) / mask.shape[1], (height - 16) / mask.shape[0])
+    resized = cv2.resize(
+        mask,
+        (
+            max(1, round(mask.shape[1] * scale)),
+            max(1, round(mask.shape[0] * scale)),
+        ),
+        interpolation=cv2.INTER_AREA,
+    )
+    canvas = np.full((height, width, 3), (241, 245, 249), dtype=np.uint8)
+    x = (width - resized.shape[1]) // 2
+    y = (height - resized.shape[0]) // 2
+    canvas[y : y + resized.shape[0], x : x + resized.shape[1]][resized > 96] = (
+        30,
+        41,
+        59,
+    )
+    return canvas
 
 
 @dataclass(frozen=True)
@@ -21,7 +187,7 @@ class VideoOptions:
     fps: int = 30
     width: int = 1920
     height: int = 1080
-    handle_style: str = "classic"
+    handle_style: str = "photo_1"
 
 
 @dataclass
@@ -230,94 +396,60 @@ class LockKeyVideoEngine:
         overlap = max(12, round(width * 0.012))
         head_start = max(0, x2 - overlap)
         available = width - margin - head_start
-        preferred = max(150, round(width * 0.15))
+        preferred = max(150, round(width * 0.16))
         head_width = int(np.clip(preferred, 110, max(110, available)))
-        head_right = min(width - margin, head_start + head_width)
-        head_width = max(1, head_right - head_start)
-
         lower_y = rest_y + round(max_depth)
         center_y = round((upper_y + lower_y) * 0.5)
-        half_h = max(
-            38,
-            round((lower_y - upper_y) * 0.58),
+        target_height = int(
+            np.clip(
+                round((lower_y - upper_y) * 1.28),
+                70,
+                round(height * 0.29),
+            )
         )
-        head_top = max(5, center_y - half_h)
-        head_bottom = min(height - 5, center_y + half_h)
+        _, template = _template_images(style)
+        scale = min(head_width / template.shape[1], target_height / template.shape[0])
+        resized = cv2.resize(
+            template,
+            (
+                max(1, round(template.shape[1] * scale)),
+                max(1, round(template.shape[0] * scale)),
+            ),
+            interpolation=cv2.INTER_AREA,
+        )
+        paste_x = min(width - margin - resized.shape[1], head_start)
+        paste_x = max(0, paste_x)
+        paste_y = int(
+            np.clip(
+                center_y - resized.shape[0] // 2,
+                3,
+                max(3, height - resized.shape[0] - 3),
+            )
+        )
         mask = np.zeros(shape, dtype=np.uint8)
+        target = mask[
+            paste_y : paste_y + resized.shape[0],
+            paste_x : paste_x + resized.shape[1],
+        ]
+        np.maximum(target, resized, out=target)
 
-        if style == "round":
-            neck_end = head_start + round(head_width * 0.38)
-            cv2.rectangle(
-                mask,
-                (x2 - overlap, upper_y),
-                (neck_end, lower_y),
-                255,
-                thickness=-1,
-            )
-            radius_y = max(20, (head_bottom - head_top) // 2)
-            radius_x = max(24, round(head_width * 0.38))
-            center_x = head_right - radius_x
-            cv2.ellipse(
-                mask,
-                (center_x, center_y),
-                (radius_x, radius_y),
-                0,
-                0,
-                360,
-                255,
-                thickness=-1,
-            )
-            hole_radius = max(12, round(min(radius_x, radius_y) * 0.42))
-            cv2.circle(mask, (center_x, center_y), hole_radius, 0, thickness=-1)
-        elif style == "rounded":
-            corner = max(16, round((head_bottom - head_top) * 0.18))
-            polygon = np.array(
-                [
-                    [x2 - overlap, upper_y],
-                    [head_start + corner, head_top],
-                    [head_right - corner, head_top],
-                    [head_right, head_top + corner],
-                    [head_right, head_bottom - corner],
-                    [head_right - corner, head_bottom],
-                    [head_start + corner, head_bottom],
-                    [x2 - overlap, lower_y],
-                ],
-                dtype=np.int32,
-            )
-            cv2.fillPoly(mask, [polygon], 255)
-            hole_w = max(24, round(head_width * 0.25))
-            hole_h = max(22, round((head_bottom - head_top) * 0.30))
-            hole_x1 = head_start + round(head_width * 0.48)
-            hole_y1 = center_y - hole_h // 2
-            cv2.rectangle(
-                mask,
-                (hole_x1, hole_y1),
-                (min(head_right - 8, hole_x1 + hole_w), hole_y1 + hole_h),
-                0,
-                thickness=-1,
-            )
+        left_band = resized[:, : max(2, round(resized.shape[1] * 0.06))]
+        left_rows = np.flatnonzero(np.any(left_band > 96, axis=1))
+        if left_rows.size:
+            neck_top = paste_y + int(np.percentile(left_rows, 10))
+            neck_bottom = paste_y + int(np.percentile(left_rows, 90))
         else:
-            shoulder = max(18, round(head_width * 0.12))
-            polygon = np.array(
-                [
-                    [x2 - overlap, upper_y],
-                    [head_start + shoulder, head_top + round((head_bottom - head_top) * 0.08)],
-                    [head_start + round(head_width * 0.36), head_top],
-                    [head_right - shoulder, head_top],
-                    [head_right, center_y],
-                    [head_right - shoulder, head_bottom],
-                    [head_start + round(head_width * 0.32), head_bottom],
-                    [x2 - overlap, lower_y],
-                ],
-                dtype=np.int32,
-            )
-            cv2.fillPoly(mask, [polygon], 255)
-            hole_radius = max(
-                13,
-                round(min(head_width, head_bottom - head_top) * 0.17),
-            )
-            hole_x = head_start + round(head_width * 0.62)
-            cv2.circle(mask, (hole_x, center_y), hole_radius, 0, thickness=-1)
+            neck_top, neck_bottom = upper_y, lower_y
+        connector = np.array(
+            [
+                [x2 - overlap, upper_y],
+                [paste_x + 3, neck_top],
+                [paste_x + 3, neck_bottom],
+                [x2 - overlap, lower_y],
+            ],
+            dtype=np.int32,
+        )
+        cv2.fillPoly(mask, [connector], 255)
         return mask
 
     def _make_key(
@@ -473,7 +605,7 @@ class LockKeyVideoEngine:
         )
 
     def _entry_times(self) -> tuple[float, float, float]:
-        duration = max(3.0, float(self.options.duration))
+        duration = max(1.0, float(self.options.duration))
         return duration * 0.04, duration * 0.70, duration * 0.84
 
     def _key_dx_at_time(self, time_seconds: float) -> int:
@@ -502,7 +634,7 @@ class LockKeyVideoEngine:
     def _simulate_pin_physics(self) -> tuple[np.ndarray, list[int]]:
         scene = self.scene
         fps = max(1, int(self.options.fps))
-        frame_count = max(2, round(max(3.0, self.options.duration) * fps))
+        frame_count = max(2, round(max(1.0, self.options.duration) * fps))
         pin_count = len(scene.pins)
         positions = np.full(
             (frame_count, pin_count), scene.pin_rest_y, dtype=np.float32
@@ -694,6 +826,89 @@ class LockKeyVideoEngine:
         frame[:] = scene.original
         return frame
 
+    def _mux_timeline_audio(
+        self,
+        silent_video: Path,
+        output_video: Path,
+    ) -> None:
+        insert_audio = _resource_path("assets/audio/insert_loop.mp4")
+        impact_audio = _resource_path("assets/audio/impact.mp4")
+        reveal_audio = _resource_path("assets/audio/reveal.mp4")
+        for audio_path in (insert_audio, impact_audio, reveal_audio):
+            if not audio_path.is_file():
+                raise RuntimeError(f"缺少内置音效：{audio_path.name}")
+
+        duration = max(1.0, float(self.options.duration))
+        entry_start, entry_end, _ = self._entry_times()
+        insert_duration = max(0.1, entry_end - entry_start)
+        insert_delay = max(0, round(entry_start * 1000))
+        impact_delay = max(0, round(entry_end * 1000))
+        reveal_delay = max(0, round((entry_end + 0.06) * 1000))
+        fade_out_start = max(0.0, insert_duration - 0.10)
+        audio_filter = (
+            f"[1:a]atrim=start=0:duration={insert_duration:.4f},"
+            "asetpts=PTS-STARTPTS,"
+            "afade=t=in:st=0:d=0.04,"
+            f"afade=t=out:st={fade_out_start:.4f}:d=0.10,"
+            f"adelay=delays={insert_delay}:all=1,volume=0.90[insert];"
+            "[2:a]asetpts=PTS-STARTPTS,"
+            f"adelay=delays={impact_delay}:all=1,volume=1.05[impact];"
+            "[3:a]asetpts=PTS-STARTPTS,"
+            f"adelay=delays={reveal_delay}:all=1,volume=0.95[reveal];"
+            "[insert][impact][reveal]"
+            "amix=inputs=3:duration=longest:normalize=0,"
+            "alimiter=limit=0.95,"
+            f"apad=pad_dur={duration:.4f},atrim=duration={duration:.4f}[mix]"
+        )
+        command = [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-y",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            str(silent_video),
+            "-stream_loop",
+            "-1",
+            "-i",
+            str(insert_audio),
+            "-i",
+            str(impact_audio),
+            "-i",
+            str(reveal_audio),
+            "-filter_complex",
+            audio_filter,
+            "-map",
+            "0:v:0",
+            "-map",
+            "[mix]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-t",
+            f"{duration:.4f}",
+            "-movflags",
+            "+faststart",
+            str(output_video),
+        ]
+        run_options: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            run_options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        completed = subprocess.run(command, **run_options)
+        if completed.returncode != 0:
+            detail = completed.stderr.strip()[-1200:]
+            raise RuntimeError(f"音效合成失败：{detail or 'FFmpeg 未返回详细信息'}")
+        if not output_video.is_file() or output_video.stat().st_size < 1024:
+            raise RuntimeError("音效合成失败，未生成有效 MP4")
+
     def storyboard(self, times: list[float] | None = None) -> list[np.ndarray]:
         if times is None:
             duration = self.options.duration
@@ -717,19 +932,25 @@ class LockKeyVideoEngine:
         output = Path(output_path)
         output.parent.mkdir(parents=True, exist_ok=True)
         total_frames = max(1, round(self.options.duration * self.options.fps))
-        temp_fd, temp_name = tempfile.mkstemp(
-            prefix="key_transition_video_", suffix=".mp4"
+        video_fd, video_name = tempfile.mkstemp(
+            prefix="key_transition_silent_", suffix=".mp4"
         )
-        os.close(temp_fd)
-        temporary = Path(temp_name)
+        os.close(video_fd)
+        mux_fd, mux_name = tempfile.mkstemp(
+            prefix="key_transition_audio_", suffix=".mp4"
+        )
+        os.close(mux_fd)
+        silent_video = Path(video_name)
+        muxed_video = Path(mux_name)
+        muxed_video.unlink(missing_ok=True)
         writer = cv2.VideoWriter(
-            str(temporary),
+            str(silent_video),
             cv2.VideoWriter_fourcc(*"mp4v"),
             float(self.options.fps),
             (self.options.width, self.options.height),
         )
         if not writer.isOpened():
-            temporary.unlink(missing_ok=True)
+            silent_video.unlink(missing_ok=True)
             raise RuntimeError("无法启动 MP4 编码器")
         try:
             last_percent = -1
@@ -737,16 +958,27 @@ class LockKeyVideoEngine:
                 time_seconds = frame_index / float(self.options.fps)
                 rgb = self.render_frame(time_seconds)
                 writer.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-                percent = round((frame_index + 1) / total_frames * 100)
+                percent = round((frame_index + 1) / total_frames * 90)
                 if progress is not None and percent != last_percent:
                     progress(percent)
                     last_percent = percent
         finally:
             writer.release()
-        if not temporary.is_file() or temporary.stat().st_size < 1024:
-            temporary.unlink(missing_ok=True)
+        if not silent_video.is_file() or silent_video.stat().st_size < 1024:
+            silent_video.unlink(missing_ok=True)
             raise RuntimeError("MP4 编码失败，未生成有效文件")
-        if output.exists():
-            output.unlink()
-        shutil.move(str(temporary), str(output))
-        return output
+        try:
+            if progress is not None:
+                progress(94)
+            self._mux_timeline_audio(silent_video, muxed_video)
+            if progress is not None:
+                progress(98)
+            if output.exists():
+                output.unlink()
+            shutil.move(str(muxed_video), str(output))
+            if progress is not None:
+                progress(100)
+            return output
+        finally:
+            silent_video.unlink(missing_ok=True)
+            muxed_video.unlink(missing_ok=True)

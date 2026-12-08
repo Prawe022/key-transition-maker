@@ -46,7 +46,12 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .canvas import ImageCanvas
 from .engine import ProcessOptions, SkySegmentationEngine, resource_path
-from .video_engine import LockKeyVideoEngine, VideoOptions
+from .video_engine import (
+    KEY_TEMPLATES,
+    LockKeyVideoEngine,
+    VideoOptions,
+    key_shape_thumbnail,
+)
 
 
 IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff)"
@@ -176,6 +181,37 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(copy_value)
         QDesktopServices.openUrl(QUrl(url))
         self.statusBar().showMessage(f"已复制：{copy_value} · 正在打开 {label}")
+
+    @staticmethod
+    def _rgb_pixmap(rgb: np.ndarray) -> QPixmap:
+        height, width = rgb.shape[:2]
+        image = QImage(
+            rgb.data,
+            width,
+            height,
+            rgb.strides[0],
+            QImage.Format.Format_RGB888,
+        ).copy()
+        return QPixmap.fromImage(image)
+
+    def _update_key_shape_thumbnail(self) -> None:
+        style = str(self.handle_style_combo.currentData())
+        thumbnail = key_shape_thumbnail(style, 286, 82)
+        self.key_shape_preview_label.setPixmap(self._rgb_pixmap(thumbnail))
+        self.key_shape_preview_label.setToolTip(
+            "该钥匙柄轮廓来自你提供的参考图片；左右按钮可以浏览"
+        )
+
+    def _browse_key_shape(self, direction: int) -> None:
+        count = self.handle_style_combo.count()
+        if count:
+            index = (self.handle_style_combo.currentIndex() + direction) % count
+            self.handle_style_combo.setCurrentIndex(index)
+
+    @Slot(int)
+    def _key_style_changed(self, _index: int) -> None:
+        self._update_key_shape_thumbnail()
+        self._refresh_lock_preview()
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QFrame()
@@ -344,18 +380,44 @@ class MainWindow(QMainWindow):
         layout.addLayout(video_row_2)
 
         handle_row = QHBoxLayout()
+        handle_row.setContentsMargins(0, 0, 0, 0)
+        handle_row.setSpacing(6)
         handle_label = QLabel("钥匙柄")
         handle_label.setObjectName("controlLabel")
-        self.handle_style_combo = QComboBox()
-        self.handle_style_combo.addItem("经典切角", "classic")
-        self.handle_style_combo.addItem("圆环柄", "round")
-        self.handle_style_combo.addItem("圆角方柄", "rounded")
-        self.handle_style_combo.currentIndexChanged.connect(
-            self._refresh_lock_preview
+        handle_label.setFixedWidth(48)
+        self.previous_key_button = QPushButton("‹")
+        self.previous_key_button.setObjectName("browserArrow")
+        self.previous_key_button.setFixedWidth(34)
+        self.previous_key_button.clicked.connect(
+            lambda: self._browse_key_shape(-1)
         )
+        self.handle_style_combo = QComboBox()
+        for key, label, _ in KEY_TEMPLATES:
+            self.handle_style_combo.addItem(label, key)
+        self.handle_style_combo.setFixedWidth(150)
+        self.handle_style_combo.currentIndexChanged.connect(
+            self._key_style_changed
+        )
+        self.next_key_button = QPushButton("›")
+        self.next_key_button.setObjectName("browserArrow")
+        self.next_key_button.setFixedWidth(34)
+        self.next_key_button.clicked.connect(lambda: self._browse_key_shape(1))
         handle_row.addWidget(handle_label)
-        handle_row.addWidget(self.handle_style_combo, 1)
+        handle_row.addWidget(self.previous_key_button)
+        handle_row.addWidget(self.handle_style_combo)
+        handle_row.addWidget(self.next_key_button)
+        handle_row.addStretch(1)
         layout.addLayout(handle_row)
+
+        self.key_shape_preview_label = QLabel()
+        self.key_shape_preview_label.setObjectName("keyShapePreview")
+        self.key_shape_preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.key_shape_preview_label.setFixedSize(286, 82)
+        layout.addWidget(
+            self.key_shape_preview_label,
+            alignment=Qt.AlignmentFlag.AlignHCenter,
+        )
+        self._update_key_shape_thumbnail()
 
         self.generate_video_button = QPushButton("生成 MP4 视频")
         self.generate_video_button.setObjectName("videoAccent")
@@ -460,6 +522,7 @@ class MainWindow(QMainWindow):
             QLabel#backend { color: #86efac; font-size: 11px; padding: 4px; }
             QLabel#credit { color: #c4b5fd; background: #1e1b4b; border: 1px solid #4338ca; border-radius: 7px; padding: 8px; }
             QLabel#lockPreview { color: #64748b; background: #05080e; border: 1px dashed #334155; border-radius: 8px; }
+            QLabel#keyShapePreview { background: #f1f5f9; border: 1px solid #475569; border-radius: 8px; }
             QPushButton { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 9px 12px; color: #e2e8f0; }
             QPushButton:hover { background: #27364c; border-color: #475569; }
             QPushButton:pressed { background: #172033; }
@@ -473,6 +536,7 @@ class MainWindow(QMainWindow):
             QPushButton#restore { background: #3a1f27; color: #fecdd3; border-color: #7f1d1d; }
             QPushButton#restore:hover { background: #4c2029; border-color: #be123c; }
             QPushButton#social { text-align: left; color: #cbd5e1; padding: 7px 10px; }
+            QPushButton#browserArrow { font-size: 22px; font-weight: 700; padding: 3px; }
             QPushButton[viewMode="true"] { padding: 7px 8px; }
             QPushButton[viewMode="true"]:checked { background: #0c4a6e; border-color: #38bdf8; color: #e0f2fe; }
             QComboBox, QSpinBox, QDoubleSpinBox { background: #172033; border: 1px solid #334155; border-radius: 7px; padding: 7px; color: #e2e8f0; }
@@ -824,7 +888,10 @@ class MainWindow(QMainWindow):
     @Slot(int)
     def _video_progress(self, value: int) -> None:
         self.progress.setValue(value)
-        self.statusBar().showMessage(f"正在生成视频 {value}%")
+        if value >= 90:
+            self.statusBar().showMessage(f"正在合成三段音效 {value}%")
+        else:
+            self.statusBar().showMessage(f"正在生成视频 {value}%")
 
     @Slot(str)
     def _video_finished(self, path: str) -> None:

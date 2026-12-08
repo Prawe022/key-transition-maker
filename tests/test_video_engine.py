@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import cv2
+import imageio_ffmpeg
 import numpy as np
 
 from skycut.video_engine import LockKeyVideoEngine, VideoOptions
@@ -52,7 +54,7 @@ def test_storyboard_has_all_animation_stages() -> None:
             fps=15,
             width=640,
             height=360,
-            handle_style="classic",
+            handle_style="photo_1",
         ),
     )
     frames = engine.storyboard()
@@ -84,7 +86,7 @@ def test_small_mp4_can_be_encoded(tmp_path: Path) -> None:
             fps=10,
             width=320,
             height=180,
-            handle_style="round",
+            handle_style="photo_2",
         ),
     )
     progress: list[int] = []
@@ -97,12 +99,25 @@ def test_small_mp4_can_be_encoded(tmp_path: Path) -> None:
     assert int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) == 320
     assert int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) == 180
     capture.release()
+    probe = subprocess.run(
+        [
+            imageio_ffmpeg.get_ffmpeg_exe(),
+            "-hide_banner",
+            "-i",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert "Audio: aac" in probe.stderr
 
 
 def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
     rgb, alpha = synthetic_city()
     alpha_sums: list[int] = []
-    for style in ("classic", "round", "rounded"):
+    for style in ("photo_1", "photo_2", "photo_3", "photo_4"):
         engine = LockKeyVideoEngine(
             rgb,
             alpha,
@@ -120,4 +135,4 @@ def test_handle_styles_differ_and_no_black_outline_is_added() -> None:
         opaque = key[..., 3] > 160
         assert np.all(np.any(key[..., :3][opaque] > 0, axis=1))
         alpha_sums.append(int(key[..., 3].sum()))
-    assert len(set(alpha_sums)) == 3
+    assert len(set(alpha_sums)) == 4

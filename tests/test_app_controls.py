@@ -16,7 +16,8 @@ def test_v2_controls_are_present_and_obsolete_controls_are_removed() -> None:
     assert not hasattr(window, "mode_combo")
     assert not hasattr(window, "border_spin")
     assert window.reset_button.text() == "撤回抠图 · 恢复原图"
-    assert window.handle_style_combo.count() == 3
+    assert window.handle_style_combo.count() == 4
+    assert window.key_shape_preview_label.pixmap() is not None
     assert "锁芯示意图" in window.lock_preview_label.text()
     window.close()
     app.processEvents()
