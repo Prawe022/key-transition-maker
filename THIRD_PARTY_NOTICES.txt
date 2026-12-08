@@ -1,0 +1,15 @@
+THIRD-PARTY NOTICES
+===================
+
+Sky segmentation model
+----------------------
+File: skyseg_fp16.onnx
+Model host: https://huggingface.co/voyagerfromeast/skyseg
+Upstream project: https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing
+Architecture: U2-Net
+License stated by the model host and upstream project: MIT License
+
+This application also redistributes runtime components from PySide6 (LGPLv3),
+ONNX Runtime (MIT), OpenCV (Apache-2.0), NumPy (BSD-3-Clause), and Pillow
+(HPND). Their copyright and license files are included by the packaging tools
+where supplied by the respective Python packages.
